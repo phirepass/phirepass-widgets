@@ -11,6 +11,7 @@ import file from './phirepass-sftp-client.file.svg';
 import go_up from './phirepass-sftp-client.go_up.svg';
 import refresh from './phirepass-sftp-client.refresh.svg';
 import upload from './phirepass-sftp-client.upload.svg';
+import { UPLOAD_CHUNK_BYTES, UPLOAD_WINDOW, send_windowed } from './upload';
 
 import {
     ConnectionState,
@@ -110,6 +111,10 @@ export class PhirepassSftpClient {
     private activeUploadToken = 0;
     private pendingUploadStarts = new Map<number, PendingUploadStart>();
     private pendingUploadAcks = new Map<string, PendingUploadAck>();
+    /** msg_id every frame of the running upload carries, so an agent error
+     * about any of its chunks can be routed back to it. */
+    private activeUploadMsgId?: number;
+    private activeUploadId?: number;
     private pendingDownloadStarts = new Map<number, PendingDownloadStart>();
     private activeDownloads = new Map<number, ActiveDownload>();
     private activeDownloadMsgId?: number;
@@ -624,6 +629,15 @@ export class PhirepassSftpClient {
                 this.pendingUploadStarts.delete(error.msg_id);
             }
 
+            if (error.msg_id === this.activeUploadMsgId && this.activeUploadId !== undefined) {
+                // Any refused chunk ends the upload on the agent, so every ack
+                // still awaited is never coming: fail them now rather than one
+                // 30 s timeout at a time. The upload's own catch shows the
+                // message, so the generic banner below is skipped.
+                this.fail_upload_acks(this.activeUploadId, error.message || 'Upload failed');
+                return;
+            }
+
             const pendingDownloadStart = this.pendingDownloadStarts.get(error.msg_id);
             if (pendingDownloadStart) {
                 window.clearTimeout(pendingDownloadStart.timeout);
@@ -734,6 +748,18 @@ export class PhirepassSftpClient {
         window.clearTimeout(pending.timeout);
         pending.resolve(web.response.upload_id);
         this.pendingUploadStarts.delete(web.msg_id);
+    }
+
+    private fail_upload_acks(uploadId: number, message: string) {
+        const prefix = `${uploadId}_`;
+        for (const [key, pending] of this.pendingUploadAcks) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            window.clearTimeout(pending.timeout);
+            this.pendingUploadAcks.delete(key);
+            pending.reject(new Error(message));
+        }
     }
 
     private handle_upload_chunk_ack(web: ProtocolMessageWebSFTPUploadChunkAck) {
@@ -1038,7 +1064,7 @@ export class PhirepassSftpClient {
         this.show_error = false;
         this.status = 'Uploading...';
 
-        const chunkSize = 64 * 1024;
+        const chunkSize = UPLOAD_CHUNK_BYTES;
         const totalChunks = Math.max(1, Math.ceil(fileToUpload.size / chunkSize));
         const msgId = this.next_msg_id();
 
@@ -1067,45 +1093,56 @@ export class PhirepassSftpClient {
             );
 
             const uploadId = await uploadStart;
+            this.activeUploadMsgId = msgId;
+            this.activeUploadId = uploadId;
             let uploadedBytes = 0;
             const startedAt = performance.now();
 
-            for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
-                if (uploadToken !== this.activeUploadToken) {
-                    throw new Error('Upload cancelled');
-                }
+            // Up to UPLOAD_WINDOW chunks in flight instead of one: waiting for
+            // every ack capped throughput at one chunk per round trip
+            // (PHSS-PERF-001).
+            await send_windowed(
+                totalChunks,
+                UPLOAD_WINDOW,
+                async (chunkIndex) => {
+                    const start = chunkIndex * chunkSize;
+                    const end = Math.min(start + chunkSize, fileToUpload.size);
+                    return new Uint8Array(await fileToUpload.slice(start, end).arrayBuffer());
+                },
+                (chunkIndex, chunkBuffer) =>
+                    new Promise<void>((resolve, reject) => {
+                        const key = `${uploadId}_${chunkIndex}`;
+                        const timeout = window.setTimeout(() => {
+                            this.pendingUploadAcks.delete(key);
+                            reject(new Error(`Upload chunk ${chunkIndex + 1} timed out`));
+                        }, 30_000);
 
-                const start = chunkIndex * chunkSize;
-                const end = Math.min(start + chunkSize, fileToUpload.size);
-                const chunkBuffer = new Uint8Array(await fileToUpload.slice(start, end).arrayBuffer());
+                        this.pendingUploadAcks.set(key, {
+                            timeout,
+                            resolve: () => {
+                                uploadedBytes += chunkBuffer.length;
+                                if (uploadToken === this.activeUploadToken) {
+                                    this.update_upload_progress(uploadedBytes, fileToUpload.size, startedAt);
+                                }
+                                resolve();
+                            },
+                            reject,
+                        });
 
-                await new Promise<void>((resolve, reject) => {
-                    const key = `${uploadId}_${chunkIndex}`;
-                    const timeout = window.setTimeout(() => {
-                        this.pendingUploadAcks.delete(key);
-                        reject(new Error(`Upload chunk ${chunkIndex + 1} timed out`));
-                    }, 30_000);
-
-                    this.pendingUploadAcks.set(key, {
-                        timeout,
-                        resolve,
-                        reject,
-                    });
-
-                    this.channel.send_sftp_upload_chunk(
-                        this.nodeId,
-                        this.session_id!,
-                        uploadId,
-                        chunkIndex,
-                        chunkBuffer.length,
-                        chunkBuffer,
-                        null,
-                    );
-                });
-
-                uploadedBytes += chunkBuffer.length;
-                this.update_upload_progress(uploadedBytes, fileToUpload.size, startedAt);
-            }
+                        // The upload's msg_id rides on every chunk so the
+                        // agent's error for one names the upload it ended.
+                        this.channel.send_sftp_upload_chunk(
+                            this.nodeId,
+                            this.session_id!,
+                            uploadId,
+                            chunkIndex,
+                            chunkBuffer.length,
+                            chunkBuffer,
+                            msgId,
+                        );
+                    }),
+                () => uploadToken !== this.activeUploadToken,
+            );
 
             this.upload_progress = 100;
             this.upload_finished = true;
@@ -1118,6 +1155,11 @@ export class PhirepassSftpClient {
             }
             this.upload_finished = false;
             this.status = 'Connected';
+        } finally {
+            if (this.activeUploadMsgId === msgId) {
+                this.activeUploadMsgId = undefined;
+                this.activeUploadId = undefined;
+            }
         }
     }
 
