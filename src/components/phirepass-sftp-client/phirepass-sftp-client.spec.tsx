@@ -309,4 +309,162 @@ describe('phirepass-sftp-client', () => {
             await expect(el.run_op('rename', () => undefined)).rejects.toThrow(/No active SFTP session/);
         });
     });
+
+    describe('downloads', () => {
+        const MiB = 1024 * 1024;
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+        const bytes = (n: number, fill = 1) => new Array<number>(n).fill(fill);
+
+        function fakeWritable() {
+            const writes: { position: number; length: number }[] = [];
+            let release: (() => void) | undefined;
+            const writable = {
+                hold: false,
+                write: vi.fn((op: { position: number; data: Uint8Array }) => {
+                    writes.push({ position: op.position, length: op.data.length });
+                    if (!writable.hold) return Promise.resolve();
+                    return new Promise<void>((resolve) => {
+                        release = resolve;
+                    });
+                }),
+                close: vi.fn(() => Promise.resolve()),
+                abort: vi.fn(() => Promise.resolve()),
+            };
+            return { writable, writes, release: () => release?.() };
+        }
+
+        async function begin(el: any, size: number, totalChunks: number) {
+            el.session_id = 7;
+            el.channel.send_sftp_download_start = vi.fn();
+            el.channel.send_sftp_download_ack = vi.fn();
+
+            const started = el.start_download(entry('big.iso', 'File', { size }));
+            await flush();
+
+            const call = el.channel.send_sftp_download_start.mock.calls[0];
+            if (call) {
+                el.handle_download_start_response({
+                    type: 'SFTPDownloadStartResponse',
+                    sid: 7,
+                    msg_id: call[4],
+                    response: { download_id: 3, total_size: size, total_chunks: totalChunks },
+                });
+            }
+            await started;
+            return call ? call[4] : undefined;
+        }
+
+        function chunk(el: any, msgId: number, index: number, data: number[]) {
+            el.handle_download_chunk({
+                type: 'SFTPDownloadChunk',
+                sid: 7,
+                msg_id: msgId,
+                chunk: { download_id: 3, chunk_index: index, chunk_size: data.length, data },
+            });
+        }
+
+        it('counts progress from a running total and ignores a repeated chunk', async () => {
+            const { el } = await mount();
+            el.pick_save_target = undefined;
+            const size = 2 * 65536 + 10;
+            const msgId = await begin(el, size, 3);
+
+            chunk(el, msgId, 0, bytes(65536));
+            chunk(el, msgId, 0, bytes(65536));
+
+            const download = el.activeDownloads.get(msgId);
+            expect(download.received_bytes).toBe(65536);
+            expect(el.download_progress).toBeCloseTo((65536 / size) * 100);
+            expect(el.channel.send_sftp_download_ack).toHaveBeenCalledTimes(1);
+        });
+
+        it('streams a large file to the picked file, acking each chunk only once it is written', async () => {
+            const { el } = await mount();
+            const target = fakeWritable();
+            el.pick_save_target = vi.fn(() => Promise.resolve(target.writable));
+
+            const size = 100 * MiB;
+            const msgId = await begin(el, size, 2);
+            expect(el.pick_save_target).toHaveBeenCalledWith('big.iso');
+            expect(el.activeDownloads.get(msgId).sink.kind).toBe('disk');
+
+            target.writable.hold = true;
+            chunk(el, msgId, 0, bytes(65536));
+            await flush();
+            expect(target.writes).toEqual([{ position: 0, length: 65536 }]);
+            expect(el.channel.send_sftp_download_ack).not.toHaveBeenCalled();
+
+            target.release();
+            await flush();
+            expect(el.channel.send_sftp_download_ack).toHaveBeenCalledWith('node-1', 7, 3, 0);
+
+            target.writable.hold = false;
+            chunk(el, msgId, 1, bytes(10));
+            await flush();
+            expect(target.writes[1]).toEqual({ position: 65536, length: 10 });
+            expect(target.writable.close).toHaveBeenCalledTimes(1);
+            expect(el.download_finished).toBe(true);
+            expect(el.activeDownloads.has(msgId)).toBe(false);
+        });
+
+        it('keeps small files in memory even where the picker exists', async () => {
+            const { el } = await mount();
+            el.pick_save_target = vi.fn();
+            const msgId = await begin(el, 1 * MiB, 16);
+
+            expect(el.pick_save_target).not.toHaveBeenCalled();
+            expect(el.activeDownloads.get(msgId).sink.kind).toBe('memory');
+        });
+
+        it('refuses a file too large for memory when the browser cannot stream it', async () => {
+            const { el } = await mount();
+            el.pick_save_target = undefined;
+            const msgId = await begin(el, 600 * MiB, 9600);
+
+            expect(msgId).toBeUndefined();
+            expect(el.channel.send_sftp_download_start).not.toHaveBeenCalled();
+            expect(el.show_error).toBe(true);
+            expect(el.error_message).toMatch(/scp/);
+        });
+
+        it('does nothing when the user closes the save picker', async () => {
+            const { el } = await mount();
+            const abort = Object.assign(new Error('closed'), { name: 'AbortError' });
+            el.pick_save_target = vi.fn(() => Promise.reject(abort));
+            await begin(el, 100 * MiB, 1600);
+
+            expect(el.channel.send_sftp_download_start).not.toHaveBeenCalled();
+            expect(el.show_error).toBe(false);
+        });
+
+        it('throws away the partial file when the download is cancelled', async () => {
+            const { el } = await mount();
+            const target = fakeWritable();
+            el.pick_save_target = vi.fn(() => Promise.resolve(target.writable));
+            const msgId = await begin(el, 100 * MiB, 1600);
+
+            chunk(el, msgId, 0, bytes(65536));
+            el.cancel_download();
+            await flush();
+
+            expect(target.writable.abort).toHaveBeenCalledTimes(1);
+            expect(target.writable.close).not.toHaveBeenCalled();
+            expect(el.activeDownloads.size).toBe(0);
+        });
+
+        it('fails rather than leaving a hole when a middle chunk is the wrong size', async () => {
+            const { el } = await mount();
+            const target = fakeWritable();
+            el.pick_save_target = vi.fn(() => Promise.resolve(target.writable));
+            const msgId = await begin(el, 100 * MiB, 1600);
+
+            chunk(el, msgId, 0, bytes(1000));
+            await flush();
+
+            expect(target.writes).toEqual([]);
+            expect(target.writable.abort).toHaveBeenCalledTimes(1);
+            expect(el.show_error).toBe(true);
+            expect(el.error_message).toMatch(/chunk 0/);
+        });
+    });
 });

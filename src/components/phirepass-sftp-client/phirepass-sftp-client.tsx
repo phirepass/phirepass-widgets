@@ -30,6 +30,12 @@ import {
     ProtocolMessageWebTunnelOpened,
     SFTPListItem,
 } from '../../common/protocol';
+import {
+    DOWNLOAD_CHUNK_BYTES,
+    DOWNLOAD_MEMORY_MAX_BYTES,
+    DOWNLOAD_STREAM_MIN_BYTES,
+    DownloadWritable,
+} from './download';
 
 type PendingUploadStart = {
     timeout: number;
@@ -49,9 +55,22 @@ type PendingDownloadStart = {
     reject: (err: Error) => void;
 };
 
+/**
+ * Where a download's bytes go. `memory` assembles a Blob at the end, as every
+ * download used to; `disk` writes each chunk to its place in the picked file
+ * as it arrives, so memory stays flat whatever the file's size.
+ */
+type DownloadSink =
+    | { kind: 'memory'; chunks: Map<number, Uint8Array> }
+    | { kind: 'disk'; writable: DownloadWritable; queue: Promise<void>; failed: boolean };
+
 type ActiveDownload = {
     filename: string;
-    chunks: Map<number, Uint8Array>;
+    sink: DownloadSink;
+    /** Indices already counted, so a repeated chunk is not counted twice. */
+    received: Set<number>;
+    /** Running total, so progress is O(1) per chunk rather than a re-sum. */
+    received_bytes: number;
     total_chunks: number;
     total_size: number;
     download_id: number;
@@ -428,8 +447,42 @@ export class PhirepassSftpClient {
         });
         this.pendingOps.clear();
 
-        this.activeDownloads.clear();
+        Array.from(this.activeDownloads.keys()).forEach((msgId) => this.discard_download(msgId));
     }
+
+    /**
+     * Forget a download and, for one streaming to disk, throw away the partial
+     * file: `abort()` discards what was written, where `close()` would leave a
+     * truncated file looking like a finished one.
+     */
+    private discard_download(msgId: number) {
+        const download = this.activeDownloads.get(msgId);
+        this.activeDownloads.delete(msgId);
+        if (this.activeDownloadMsgId === msgId) {
+            this.activeDownloadMsgId = undefined;
+        }
+
+        if (download?.sink.kind === 'disk') {
+            const sink = download.sink;
+            sink.failed = true;
+            sink.queue = sink.queue
+                .catch(() => undefined)
+                .then(() => sink.writable.abort())
+                .catch(() => undefined);
+        }
+    }
+
+    /**
+     * Ask where to save a large file. Kept as a member so tests can stand in
+     * for the browser's picker; `undefined` when this browser has none.
+     */
+    private pick_save_target: ((suggestedName: string) => Promise<DownloadWritable>) | undefined =
+        typeof window !== 'undefined' && typeof (window as any).showSaveFilePicker === 'function'
+            ? async (suggestedName: string) => {
+                  const handle = await (window as any).showSaveFilePicker({ suggestedName });
+                  return (await handle.createWritable()) as DownloadWritable;
+              }
+            : undefined;
 
     private cancel_active_upload() {
         this.activeUploadToken += 1;
@@ -440,7 +493,7 @@ export class PhirepassSftpClient {
 
     private cancel_active_download() {
         if (this.activeDownloadMsgId !== undefined) {
-            this.activeDownloads.delete(this.activeDownloadMsgId);
+            this.discard_download(this.activeDownloadMsgId);
         }
         this.activeDownloadMsgId = undefined;
         this.download_progress = 0;
@@ -579,10 +632,7 @@ export class PhirepassSftpClient {
             }
 
             if (this.activeDownloads.has(error.msg_id)) {
-                this.activeDownloads.delete(error.msg_id);
-                if (this.activeDownloadMsgId === error.msg_id) {
-                    this.activeDownloadMsgId = undefined;
-                }
+                this.discard_download(error.msg_id);
                 this.download_finished = false;
             }
 
@@ -723,7 +773,12 @@ export class PhirepassSftpClient {
             return;
         }
 
-        const sortedChunks = Array.from(download.chunks.entries())
+        if (download.sink.kind === 'disk') {
+            this.finalize_disk_download(msgId, download);
+            return;
+        }
+
+        const sortedChunks = Array.from(download.sink.chunks.entries())
             .sort((a, b) => a[0] - b[0])
             .map(([, data]) => data);
 
@@ -740,6 +795,35 @@ export class PhirepassSftpClient {
         document.body.removeChild(anchor);
         URL.revokeObjectURL(objectUrl);
 
+        this.complete_download(msgId);
+    }
+
+    /**
+     * Close the picked file once every queued write has landed. Closing is what
+     * makes the browser move the file into place, so until it resolves the
+     * download is not finished, whatever the progress bar says.
+     */
+    private finalize_disk_download(msgId: number, download: ActiveDownload) {
+        const sink = download.sink;
+        if (sink.kind !== 'disk') {
+            return;
+        }
+
+        sink.queue = sink.queue
+            .then(() => {
+                if (sink.failed) {
+                    return;
+                }
+                return sink.writable.close().then(() => {
+                    if (this.activeDownloads.get(msgId) === download) {
+                        this.complete_download(msgId);
+                    }
+                });
+            })
+            .catch((err) => this.fail_download(msgId, err));
+    }
+
+    private complete_download(msgId: number) {
         this.activeDownloads.delete(msgId);
         if (this.activeDownloadMsgId === msgId) {
             this.activeDownloadMsgId = undefined;
@@ -749,38 +833,132 @@ export class PhirepassSftpClient {
         this.status = 'Connected';
     }
 
+    private fail_download(msgId: number, err: unknown) {
+        if (!this.activeDownloads.has(msgId)) {
+            return;
+        }
+
+        this.discard_download(msgId);
+        this.show_error = true;
+        this.error_message = `Download failed: ${err instanceof Error ? err.message : String(err)}`;
+        this.cancel_download();
+    }
+
     private handle_download_chunk(web: ProtocolMessageWebSFTPDownloadChunk) {
         if (web.msg_id === undefined) {
             return;
         }
 
-        const download = this.activeDownloads.get(web.msg_id);
+        const msgId = web.msg_id;
+        const download = this.activeDownloads.get(msgId);
         if (!download || !this.session_id) {
             return;
         }
 
-        const chunkData = new Uint8Array(web.chunk.data);
-        download.chunks.set(web.chunk.chunk_index, chunkData);
-
-        const receivedBytes = Array.from(download.chunks.values()).reduce((sum, data) => sum + data.length, 0);
-        this.update_download_progress(receivedBytes, download.total_size, download.startTime);
-
-        // Pipeline ACK: advance the agent's sliding window so it can push the next
-        // batch of chunks without waiting for an explicit per-chunk request.
-        this.channel.send_sftp_download_ack(
-            this.nodeId,
-            this.session_id,
-            download.download_id,
-            web.chunk.chunk_index,
-        );
-
-        if (download.chunks.size >= download.total_chunks) {
-            this.finalize_download(web.msg_id);
+        const index = web.chunk.chunk_index;
+        if (download.received.has(index)) {
+            return;
         }
+
+        const chunkData = new Uint8Array(web.chunk.data);
+        const isLast = index + 1 >= download.total_chunks;
+
+        download.received.add(index);
+        download.received_bytes += chunkData.length;
+        this.update_download_progress(download.received_bytes, download.total_size, download.startTime);
+
+        const sessionId = this.session_id;
+        const ack = () =>
+            this.channel.send_sftp_download_ack(this.nodeId, sessionId, download.download_id, index);
+
+        if (download.sink.kind === 'memory') {
+            download.sink.chunks.set(index, chunkData);
+            // Pipeline ACK: advance the agent's sliding window so it can push the next
+            // batch of chunks without waiting for an explicit per-chunk request.
+            ack();
+        } else {
+            if (!isLast && chunkData.length !== DOWNLOAD_CHUNK_BYTES) {
+                this.fail_download(
+                    msgId,
+                    new Error(`chunk ${index} is ${chunkData.length} bytes, expected ${DOWNLOAD_CHUNK_BYTES}`),
+                );
+                return;
+            }
+
+            // Acked only once it is on disk, so a slow disk slows the agent
+            // instead of piling chunks up in this tab.
+            const sink = download.sink;
+            sink.queue = sink.queue
+                .then(() => {
+                    if (sink.failed) {
+                        return;
+                    }
+                    return sink.writable
+                        .write({ type: 'write', position: index * DOWNLOAD_CHUNK_BYTES, data: chunkData })
+                        .then(() => {
+                            if (!sink.failed) {
+                                ack();
+                            }
+                        });
+                })
+                .catch((err) => this.fail_download(msgId, err));
+        }
+
+        if (download.received.size >= download.total_chunks) {
+            this.finalize_download(msgId);
+        }
+    }
+
+    /**
+     * Pick where this download's bytes go. Runs before anything is awaited, so
+     * the file picker still has the click that started the download — browsers
+     * refuse `showSaveFilePicker` without one.
+     *
+     * Resolves `null` when the download should not start: the user closed the
+     * picker, or the file is too large to hold in memory and this browser
+     * cannot stream it to disk.
+     */
+    private async choose_download_sink(item: SFTPListItem): Promise<DownloadSink | null> {
+        const size = item.attributes.size;
+
+        if (size >= DOWNLOAD_STREAM_MIN_BYTES && this.pick_save_target) {
+            try {
+                const writable = await this.pick_save_target(item.name);
+                return { kind: 'disk', writable, queue: Promise.resolve(), failed: false };
+            } catch (err) {
+                if (err instanceof Error && err.name === 'AbortError') {
+                    return null;
+                }
+                // A picker refused for another reason (a cross-origin frame, a
+                // policy) still leaves the in-memory path for files it can hold.
+                console.warn('Save picker unavailable, downloading in memory:', err);
+            }
+        }
+
+        if (size > DOWNLOAD_MEMORY_MAX_BYTES) {
+            this.show_error = true;
+            this.error_message =
+                `"${item.name}" is ${this.format_size(size)}. This browser can only download files up to ` +
+                `${this.format_size(DOWNLOAD_MEMORY_MAX_BYTES)} here; use Chrome or Edge, which save large files ` +
+                `straight to disk, or copy it with scp.`;
+            return null;
+        }
+
+        return { kind: 'memory', chunks: new Map<number, Uint8Array>() };
     }
 
     private async start_download(item: SFTPListItem) {
         if (!this.session_id) {
+            return;
+        }
+
+        this.show_error = false;
+
+        const sink = await this.choose_download_sink(item);
+        if (!sink || !this.session_id) {
+            if (sink?.kind === 'disk') {
+                void sink.writable.abort().catch(() => undefined);
+            }
             return;
         }
 
@@ -790,13 +968,14 @@ export class PhirepassSftpClient {
         this.download_finished = false;
         this.download_speed = '--';
         this.show_download_modal = true;
-        this.show_error = false;
 
         const msgId = this.next_msg_id();
         this.activeDownloadMsgId = msgId;
         this.activeDownloads.set(msgId, {
             filename: item.name,
-            chunks: new Map<number, Uint8Array>(),
+            sink,
+            received: new Set<number>(),
+            received_bytes: 0,
             total_chunks: 0,
             total_size: 0,
             download_id: 0,
@@ -830,11 +1009,13 @@ export class PhirepassSftpClient {
             download.total_size = total_size;
             // Pipelined: agent pushes chunks immediately after SFTPDownloadStartResponse;
             // no explicit per-chunk request is needed to start the flow.
-        } catch (err) {
-            this.activeDownloads.delete(msgId);
-            if (this.activeDownloadMsgId === msgId) {
-                this.activeDownloadMsgId = undefined;
+
+            // An empty file has no chunks to wait for: the agent sends none.
+            if (total_chunks === 0) {
+                this.finalize_download(msgId);
             }
+        } catch (err) {
+            this.discard_download(msgId);
             this.show_error = true;
             this.error_message = err instanceof Error ? err.message : 'Failed to start download';
             this.cancel_download();
