@@ -467,4 +467,100 @@ describe('phirepass-sftp-client', () => {
             expect(el.error_message).toMatch(/chunk 0/);
         });
     });
+    describe('uploads (PHSS-PERF-001)', () => {
+        const flush = async () => {
+            for (let i = 0; i < 5; i += 1) await new Promise((r) => setTimeout(r, 0));
+        };
+
+        async function begin(el: any, size: number) {
+            el.session_id = 7;
+            el.current_dir = '/srv';
+            el.channel.send_sftp_upload_start = vi.fn();
+            el.channel.send_sftp_upload_chunk = vi.fn();
+            el.refresh_directory = vi.fn();
+
+            const done = el.upload_file(new File([new Uint8Array(size)], 'big.bin'));
+            await flush();
+            const msgId = el.channel.send_sftp_upload_start.mock.calls[0][6];
+            el.handle_upload_start_response({
+                type: 'SFTPUploadStartResponse',
+                sid: 7,
+                msg_id: msgId,
+                response: { upload_id: 4 },
+            });
+            await flush();
+            return { done, msgId };
+        }
+
+        const sentIndexes = (el: any) =>
+            el.channel.send_sftp_upload_chunk.mock.calls.map((c: any[]) => c[3]);
+
+        function ack(el: any, index: number) {
+            el.handle_upload_chunk_ack({ type: 'SFTPUploadChunkAck', sid: 7, upload_id: 4, chunk_index: index });
+        }
+
+        it('keeps eight chunks in flight instead of waiting for each ack', async () => {
+            const { el } = await mount();
+            const { done } = await begin(el, 20 * 65536);
+
+            expect(sentIndexes(el)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+            expect(el.pendingUploadAcks.size).toBe(8);
+
+            for (let i = 0; i < 20; i += 1) {
+                ack(el, i);
+                await flush();
+                expect(el.pendingUploadAcks.size).toBeLessThanOrEqual(8);
+            }
+            await done;
+
+            expect(sentIndexes(el)).toEqual([...Array(20).keys()]);
+            expect(el.upload_finished).toBe(true);
+            expect(el.upload_progress).toBe(100);
+            expect(el.refresh_directory).toHaveBeenCalled();
+        });
+
+        it('tags every chunk with the upload msg_id', async () => {
+            const { el } = await mount();
+            const { done, msgId } = await begin(el, 3 * 65536);
+            for (const call of el.channel.send_sftp_upload_chunk.mock.calls) {
+                expect(call[6]).toBe(msgId);
+            }
+            [0, 1, 2].forEach((i) => ack(el, i));
+            await done;
+        });
+
+        it('fails at once on an agent error and sends nothing more', async () => {
+            const { el } = await mount();
+            const { done, msgId } = await begin(el, 20 * 65536);
+
+            ack(el, 0);
+            await flush();
+            const sentBefore = sentIndexes(el).length;
+
+            el.handle_error({
+                type: 'Error',
+                kind: ProtocolMessageError.Generic,
+                message: 'Upload failed: chunk 2 arrived out of order; expected chunk 1',
+                msg_id: msgId,
+            });
+            await done;
+
+            expect(sentIndexes(el)).toHaveLength(sentBefore);
+            expect(el.pendingUploadAcks.size).toBe(0);
+            expect(el.upload_finished).toBe(false);
+            expect(el.show_error).toBe(true);
+            expect(el.error_message).toMatch(/out of order/);
+        });
+
+        it('stops sending when the user cancels', async () => {
+            const { el } = await mount();
+            const { done } = await begin(el, 20 * 65536);
+            el.cancel_active_upload();
+            for (let i = 0; i < 8; i += 1) ack(el, i);
+            await done;
+
+            expect(sentIndexes(el)).toHaveLength(8);
+            expect(el.show_error).toBe(false);
+        });
+    });
 });
