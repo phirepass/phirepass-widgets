@@ -12,6 +12,7 @@ import {
     ProtocolMessageWebTunnelClosed,
 } from '../../common/protocol';
 import { measure_initial_desktop_size, ViewportSync } from './phirepass-rdp.viewport';
+import { FitToWidget } from './phirepass-rdp.fit';
 import {
     focus_client,
     keyboard_lock_supported,
@@ -50,6 +51,7 @@ export class PhirepassRdp {
     private ironEl?: IronRemoteDesktopElement;
     private userInteraction?: UserInteraction;
     private viewport?: ViewportSync;
+    private fit?: FitToWidget;
 
     private domReady = false;
     private runtimeReady = false;
@@ -566,6 +568,7 @@ export class PhirepassRdp {
             }
 
             userInteraction.setVisibility(true);
+            this.start_fit();
             this.statusMessage = undefined;
             this.focus_desktop();
             void this.sync_keyboard_lock();
@@ -603,6 +606,25 @@ export class PhirepassRdp {
 
         this.viewport = new ViewportSync((size: DesktopSize) => this.resize_desktop(size));
         this.viewport.observe(this.el, openedAt);
+    }
+
+    /**
+     * `fit` measured against the widget rather than the browser window — see
+     * `phirepass-rdp.fit.ts` for why the client's own fit crops the desktop.
+     * Started after `setVisibility(true)`, which is what lays the client out.
+     */
+    private start_fit() {
+        if (this.scale !== 'fit' || !this.ironEl) {
+            return;
+        }
+
+        this.fit = new FitToWidget(this.ironEl);
+        this.fit.start();
+    }
+
+    private stop_fit() {
+        this.fit?.stop();
+        this.fit = undefined;
     }
 
     private stop_viewport_sync() {
@@ -676,6 +698,7 @@ export class PhirepassRdp {
 
     private teardown_client() {
         this.stop_viewport_sync();
+        this.stop_fit();
         unlock_keyboard();
 
         if (this.userInteraction) {
