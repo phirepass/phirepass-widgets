@@ -35,6 +35,8 @@ export type ChannelLike = Pick<
     | 'send_sftp_remove'
     | 'send_sftp_read_file'
     | 'send_sftp_write_file'
+    | 'send_sftp_cancel_upload'
+    | 'send_sftp_cancel_download'
 >;
 
 /**

@@ -31,6 +31,8 @@ vi.mock('phirepass-channel', () => {
             this.send_sftp_remove = vi.fn();
             this.send_sftp_read_file = vi.fn();
             this.send_sftp_write_file = vi.fn();
+            this.send_sftp_cancel_upload = vi.fn();
+            this.send_sftp_cancel_download = vi.fn();
         }),
     };
 });
@@ -604,6 +606,47 @@ describe('phirepass-sftp-client', () => {
             expect(printed).toContain('SomethingNew');
             // And the listing was still handled.
             expect(el.current_dir).toBe('/srv/secret-project');
+        });
+    });
+
+
+    describe('cancelling a transfer (PHSS-REL-006)', () => {
+        it('tells the agent to stop an upload', async () => {
+            const { el } = await mount();
+            el.channel.is_connected.mockReturnValue(true);
+            el.session_id = 5;
+            el.activeUploadId = 77;
+
+            el.cancel_upload();
+
+            expect(el.channel.send_sftp_cancel_upload).toHaveBeenCalledWith('node-1', 5, 77, undefined);
+            expect(el.activeUploadId).toBeUndefined();
+        });
+
+        it('tells the agent to stop a download, once the agent has named it', async () => {
+            const { el } = await mount();
+            el.channel.is_connected.mockReturnValue(true);
+            el.session_id = 5;
+            const download = { download_id: 31, sink: { kind: 'memory', chunks: [] } } as any;
+            el.activeDownloads.set(9, download);
+            el.activeDownloadMsgId = 9;
+
+            el.cancel_download();
+
+            expect(el.channel.send_sftp_cancel_download).toHaveBeenCalledWith('node-1', 5, 31, undefined);
+            expect(el.activeDownloads.size).toBe(0);
+        });
+
+        it('sends nothing for a download the agent has not named yet', async () => {
+            const { el } = await mount();
+            el.channel.is_connected.mockReturnValue(true);
+            el.session_id = 5;
+            el.activeDownloads.set(9, { download_id: 0, sink: { kind: 'memory', chunks: [] } } as any);
+            el.activeDownloadMsgId = 9;
+
+            el.cancel_download();
+
+            expect(el.channel.send_sftp_cancel_download).not.toHaveBeenCalled();
         });
     });
 
