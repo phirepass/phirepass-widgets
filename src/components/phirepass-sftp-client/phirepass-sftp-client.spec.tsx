@@ -563,4 +563,48 @@ describe('phirepass-sftp-client', () => {
             expect(el.show_error).toBe(false);
         });
     });
+
+    describe('console (PHSS-SEC-005)', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        function consoleText(spies: ReturnType<typeof vi.spyOn>[]): string {
+            return spies
+                .flatMap((spy) => spy.mock.calls)
+                .map((call) => call.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '))
+                .join('\n');
+        }
+
+        it('never prints a listing, tunnel data or an unknown frame', async () => {
+            const spies = (['log', 'info', 'debug', 'warn'] as const).map((level) =>
+                vi.spyOn(console, level).mockImplementation(() => {}),
+            );
+            const { el } = await mount();
+            const dispatch = el.channel.on_protocol_message.mock.calls[0][0];
+
+            dispatch({
+                data: {
+                    web: {
+                        type: 'SFTPListItems',
+                        sid: 1,
+                        path: '/srv/secret-project',
+                        dir: { ...entry('secret-project', 'Folder'), items: [entry('payroll-2026.xlsx', 'File', { size: 4242 }, '/srv/secret-project')] },
+                    },
+                },
+            });
+            dispatch({ data: { web: { type: 'TunnelData', sid: 1, data: [104, 117, 110, 116, 101, 114, 50] } } });
+            dispatch({ data: { web: { type: 'SomethingNew', path: '/srv/secret-project/payroll-2026.xlsx' } } });
+
+            const printed = consoleText(spies);
+            expect(printed).not.toContain('payroll-2026.xlsx');
+            expect(printed).not.toContain('secret-project');
+            expect(printed).not.toContain('104');
+            // The unknown frame is still reported, by type.
+            expect(printed).toContain('SomethingNew');
+            // And the listing was still handled.
+            expect(el.current_dir).toBe('/srv/secret-project');
+        });
+    });
+
 });

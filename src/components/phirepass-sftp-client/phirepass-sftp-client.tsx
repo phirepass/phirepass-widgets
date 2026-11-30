@@ -731,8 +731,6 @@ export class PhirepassSftpClient {
 
         this.show_content = true;
         this.show_navigation = true;
-
-        console.log('Received SFTP list items:', web);
     }
 
     private handle_upload_start_response(web: ProtocolMessageWebSFTPUploadStartResponse) {
@@ -1257,8 +1255,11 @@ export class PhirepassSftpClient {
         return '';
     }
 
-    private handle_tunnel_data(web: ProtocolMessageWebTunnelData) {
-        console.log('received tunnel data:', web);
+    // SFTP carries nothing over raw tunnel data. Deliberately silent: the
+    // frame is the user's traffic, and the console ends up in screen shares
+    // and bug-report screenshots (PHSS-SEC-005).
+    private handle_tunnel_data(_web_: ProtocolMessageWebTunnelData) {
+        //
     }
 
     private handle_tunnel_closed(_web_: ProtocolMessageWebTunnelClosed) {
@@ -1340,7 +1341,8 @@ export class PhirepassSftpClient {
                     this.handle_op_result(web);
                     break;
                 default:
-                    console.warn('Unhandled protocol message type:', web);
+                    // The type only: the frame itself may be a listing or file data.
+                    console.warn('Unhandled protocol message type:', (web as { type?: unknown }).type);
             }
         });
     }
