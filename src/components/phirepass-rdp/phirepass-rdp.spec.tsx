@@ -286,6 +286,36 @@ describe('phirepass-rdp', () => {
             expect(userInteraction.setVisibility).toHaveBeenCalledWith(true);
         });
 
+        /** Gives the not-yet-ready client the shadow root the real one renders. */
+        function stageClient(root: HTMLElement) {
+            const client = root.querySelector('iron-remote-desktop') as HTMLElement;
+            const viewer = document.createElement('div');
+            viewer.className = 'screen-viewer';
+            const canvas = document.createElement('canvas');
+            canvas.width = 1154;
+            canvas.height = 1124;
+            viewer.appendChild(canvas);
+            client.attachShadow({ mode: 'open' }).appendChild(viewer);
+            client.getBoundingClientRect = () => ({ width: 1154, height: 1124 }) as DOMRect;
+        }
+
+        // IronRDP's own fit scales to the browser window's corner, not the
+        // widget, so in a padded panel the bottom of the desktop was cropped.
+        it('fits the desktop to the widget once the session is visible', async () => {
+            const { element } = await reachReadyClient({}, stageClient);
+            await waitFor(() => !!element.shadowRoot?.getElementById('phirepass-fit'), 'the fit to apply');
+
+            expect(element.style.getPropertyValue('--phirepass-fit-width')).toBe('1154px');
+            expect(element.style.getPropertyValue('--phirepass-fit-height')).toBe('1124px');
+        });
+
+        it('leaves real-size scaling to the client', async () => {
+            const { element } = await reachReadyClient({ scale: 'real' }, stageClient);
+            await waitFor(() => (mocks.sessions[0].run as any).mock.calls.length > 0, 'the session to run');
+
+            expect(element.shadowRoot?.getElementById('phirepass-fit')).toBeNull();
+        });
+
         // The desktop is asked for at the widget's size so the host logs in at
         // the right resolution instead of resizing a moment later.
         it('asks for a desktop the size of the widget', async () => {
