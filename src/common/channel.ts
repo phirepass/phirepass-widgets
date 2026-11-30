@@ -35,21 +35,9 @@ export type ChannelLike = Pick<
     | 'send_sftp_remove'
     | 'send_sftp_read_file'
     | 'send_sftp_write_file'
-> &
-    TransferCancel;
-
-/**
- * Telling the agent a transfer was cancelled (PHSS-REL-006).
- *
- * Written out rather than picked, and optional, because these bindings arrive
- * in a later `phirepass-channel` than the one pinned: with an older channel
- * the widget still cancels locally, and the agent's idle sweep reclaims the
- * transfer as it did before.
- */
-export type TransferCancel = {
-    send_sftp_cancel_upload?: (node_id: string, sid: number, upload_id: number, msg_id?: number | null) => void;
-    send_sftp_cancel_download?: (node_id: string, sid: number, download_id: number, msg_id?: number | null) => void;
-};
+    | 'send_sftp_cancel_upload'
+    | 'send_sftp_cancel_download'
+>;
 
 /**
  * Builds the channel a widget talks through, in place of a real `Channel`.

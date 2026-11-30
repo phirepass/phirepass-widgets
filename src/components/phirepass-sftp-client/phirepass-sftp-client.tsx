@@ -501,9 +501,9 @@ export class PhirepassSftpClient {
         }
         try {
             if (kind === 'upload') {
-                this.channel.send_sftp_cancel_upload?.(this.nodeId, this.session_id, transferId, undefined);
+                this.channel.send_sftp_cancel_upload(this.nodeId, this.session_id, transferId, undefined);
             } else {
-                this.channel.send_sftp_cancel_download?.(this.nodeId, this.session_id, transferId, undefined);
+                this.channel.send_sftp_cancel_download(this.nodeId, this.session_id, transferId, undefined);
             }
         } catch {
             // The socket is going away; the agent's session teardown covers it.

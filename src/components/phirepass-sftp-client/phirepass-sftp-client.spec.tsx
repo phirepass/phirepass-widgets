@@ -648,17 +648,6 @@ describe('phirepass-sftp-client', () => {
 
             expect(el.channel.send_sftp_cancel_download).not.toHaveBeenCalled();
         });
-
-        it('still cancels locally with a channel that predates the cancel bindings', async () => {
-            const { el } = await mount();
-            el.channel.is_connected.mockReturnValue(true);
-            delete el.channel.send_sftp_cancel_upload;
-            el.session_id = 5;
-            el.activeUploadId = 77;
-
-            expect(() => el.cancel_upload()).not.toThrow();
-            expect(el.activeUploadId).toBeUndefined();
-        });
     });
 
 });
