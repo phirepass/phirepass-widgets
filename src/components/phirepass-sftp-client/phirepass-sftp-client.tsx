@@ -489,7 +489,32 @@ export class PhirepassSftpClient {
               }
             : undefined;
 
+    /**
+     * Tell the agent to stop a transfer (PHSS-REL-006). Without this the
+     * agent kept the remote file open, and a cancelled upload's partial file
+     * on disk, until its idle sweep. Fire and forget: the agent answers `Done`
+     * with no `msg_id`, which nothing waits on.
+     */
+    private send_transfer_cancel(kind: 'upload' | 'download', transferId: number) {
+        if (!this.channel || this.session_id === undefined || !this.channel.is_connected()) {
+            return;
+        }
+        try {
+            if (kind === 'upload') {
+                this.channel.send_sftp_cancel_upload?.(this.nodeId, this.session_id, transferId, undefined);
+            } else {
+                this.channel.send_sftp_cancel_download?.(this.nodeId, this.session_id, transferId, undefined);
+            }
+        } catch {
+            // The socket is going away; the agent's session teardown covers it.
+        }
+    }
+
     private cancel_active_upload() {
+        if (this.activeUploadId !== undefined) {
+            this.send_transfer_cancel('upload', this.activeUploadId);
+            this.activeUploadId = undefined;
+        }
         this.activeUploadToken += 1;
         this.upload_progress = 0;
         this.upload_finished = false;
@@ -498,6 +523,11 @@ export class PhirepassSftpClient {
 
     private cancel_active_download() {
         if (this.activeDownloadMsgId !== undefined) {
+            const downloadId = this.activeDownloads.get(this.activeDownloadMsgId)?.download_id;
+            // 0 until the agent's start response names the download.
+            if (downloadId) {
+                this.send_transfer_cancel('download', downloadId);
+            }
             this.discard_download(this.activeDownloadMsgId);
         }
         this.activeDownloadMsgId = undefined;
