@@ -24,6 +24,10 @@
 
     height: 100%;
     width: 100%;
+    /* The border is inside the 100%, not added to it: content-box made the
+       widget 2px taller and wider than the slot it was given, and the
+       embedder's `overflow: hidden` cut off its bottom and right edge. */
+    box-sizing: border-box;
 
     border: 1px solid hsl(var(--border));
     background-color: hsl(var(--card));
