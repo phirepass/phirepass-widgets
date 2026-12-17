@@ -465,7 +465,21 @@ export class PhirepassRdp {
         // Extensions are how the client is configured, and neither
         // `iron-remote-desktop` nor its RDP backend registers one on the app's
         // behalf — both packages only expose the factories.
-        const extensions: unknown[] = [backend.enableCredssp(true)];
+        //
+        // Since iron-remote-desktop-rdp 0.9 the session ignores the username
+        // and password on the config: with CredSSP on, they reach the host only
+        // through `credentialsCallback`, which the client calls once before it
+        // dials. The widget already holds them: `request_tunnel` never runs
+        // without credentials, and this ticket comes from that request.
+        const extensions: unknown[] = [
+            backend.enableCredssp(true),
+            backend.credentialsCallback(() => {
+                if (!this.credentials) {
+                    throw new Error('No credentials for the remote desktop');
+                }
+                return { username: this.credentials.username, password: this.credentials.password };
+            }),
+        ];
 
         // The DisplayControl virtual channel is negotiated at connect time and
         // never afterwards: it is how the client tells the host it can accept a
@@ -529,8 +543,6 @@ export class PhirepassRdp {
 
         const builder = userInteraction
             .configBuilder()
-            .withUsername(this.credentials?.username ?? '')
-            .withPassword(this.credentials?.password ?? '')
             .withDestination(this.destination ?? this.nodeId)
             .withProxyAddress(`${this.create_web_socket_endpoint()}/api/web/rdp/${this.nodeId}`)
             .withAuthToken(ticket);

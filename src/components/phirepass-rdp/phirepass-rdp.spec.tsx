@@ -49,6 +49,7 @@ vi.mock('@devolutions/iron-remote-desktop-rdp', () => ({
     Backend: { backend: 'rdp' },
     enableCredssp: vi.fn((enable: boolean) => ({ extension: 'credssp', enable })),
     displayControl: vi.fn((enable: boolean) => ({ extension: 'display_control', enable })),
+    credentialsCallback: vi.fn((callback: () => unknown) => ({ extension: 'credentials', callback })),
 }));
 
 import './phirepass-rdp';
@@ -239,13 +240,21 @@ describe('phirepass-rdp', () => {
             expect(config.authToken).toBe(TICKET);
         });
 
-        it('passes the same credentials on to CredSSP', async () => {
+        // iron-remote-desktop-rdp 0.9 ignores the config's username and password
+        // while CredSSP is on: the credentials callback is the only way in.
+        it('passes the same credentials on to CredSSP through the callback', async () => {
             const { userInteraction } = await reachReadyClient();
             const config = (userInteraction.connect as any).mock.calls[0][0];
 
-            expect(config.username).toBe('admin');
-            expect(config.password).toBe('hunter2');
             expect(config.extensions).toContainEqual({ extension: 'credssp', enable: true });
+            const supplier = (config.extensions as any[]).find((e) => e?.extension === 'credentials');
+            expect(supplier).toBeTruthy();
+            await expect(Promise.resolve(supplier.callback('username-and-password'))).resolves.toEqual({
+                username: 'admin',
+                password: 'hunter2',
+            });
+            expect(config.username).toBeUndefined();
+            expect(config.password).toBeUndefined();
         });
 
         // The DisplayControl virtual channel is negotiated at connect time and
