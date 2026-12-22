@@ -9,7 +9,7 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { ImageAddon, IImageAddonOptions } from '@xterm/addon-image';
 import init, { Channel as PhirepassChannel } from 'phirepass-channel';
 import type { ChannelFactory, ChannelLike } from '../../common/channel';
-import { ConnectionState, InputMode, ProtocolMessage, ProtocolMessageError, ProtocolMessageType, ProtocolMessageWebAuthSuccess, ProtocolMessageWebError, ProtocolMessageWebTunnelClosed, ProtocolMessageWebTunnelData, ProtocolMessageWebTunnelOpened } from '../../common/protocol';
+import { ConnectionState, InputMode, ProtocolMessage, ProtocolMessageError, ProtocolMessageType, ProtocolMessageWebAuthSuccess, ProtocolMessageWebError, ProtocolMessageWebTunnelClosed, ProtocolMessageWebTunnelData, ProtocolMessageWebTunnelOpened, waking_message } from '../../common/protocol';
 
 /**
  * The control character a key produces when Ctrl is held.
@@ -499,6 +499,9 @@ export class PhirepassTerminal {
                     break;
                 case ProtocolMessageType.TunnelData:
                     this.handle_tunnel_data(web);
+                    break;
+                case ProtocolMessageType.NodeWaking:
+                    this.terminal.writeln(waking_message(web));
                     break;
                 default:
                     console.warn('Unknown protocol message type:', web);
