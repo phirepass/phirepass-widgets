@@ -125,6 +125,18 @@ export type ProtocolMessageWebSFTPUploadChunkAck = {
     type: 'SFTPUploadChunkAck';
 };
 
+/**
+ * The node is a sleeping phone: PhirePass sent it a push to wake it and holds
+ * the open for up to `seconds`. The open's own answer follows, or an `Error`
+ * if the phone does not come back in time.
+ */
+export type ProtocolMessageWebNodeWaking = {
+    node_id: string;
+    msg_id?: number;
+    seconds: number;
+    type: 'NodeWaking';
+};
+
 export type ProtocolMessage = {
     version: number;
     encoding: 'MessagePack' | 'JSON';
@@ -132,6 +144,7 @@ export type ProtocolMessage = {
         web:
             | ProtocolMessageWebError
             | ProtocolMessageWebAuthSuccess
+            | ProtocolMessageWebNodeWaking
             | ProtocolMessageWebTunnelOpened
             | ProtocolMessageWebTunnelData
             | ProtocolMessageWebTunnelClosed
@@ -158,6 +171,12 @@ export enum ProtocolMessageType {
     SFTPUploadStartResponse = 'SFTPUploadStartResponse',
     SFTPUploadChunkAck = 'SFTPUploadChunkAck',
     SFTPOpResult = 'SFTPOpResult',
+    NodeWaking = 'NodeWaking',
+}
+
+/** What a widget shows while a sleeping phone is woken. */
+export function waking_message(web: ProtocolMessageWebNodeWaking): string {
+    return `Waking the phone, this can take up to ${web.seconds} seconds…`;
 }
 
 export enum InputMode {

@@ -30,6 +30,7 @@ import {
     ProtocolMessageWebTunnelData,
     ProtocolMessageWebTunnelOpened,
     SFTPListItem,
+    waking_message,
 } from '../../common/protocol';
 import {
     DOWNLOAD_CHUNK_BYTES,
@@ -1351,6 +1352,9 @@ export class PhirepassSftpClient {
                     break;
                 case ProtocolMessageType.TunnelData:
                     this.handle_tunnel_data(web);
+                    break;
+                case ProtocolMessageType.NodeWaking:
+                    this.status = waking_message(web);
                     break;
                 case ProtocolMessageType.SFTPListItems:
                     this.handle_sftp_list_items(web);

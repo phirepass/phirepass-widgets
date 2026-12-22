@@ -10,6 +10,7 @@ import {
     ProtocolMessageWebError,
     ProtocolMessageWebRDPAuthorized,
     ProtocolMessageWebTunnelClosed,
+    waking_message,
 } from '../../common/protocol';
 import { measure_initial_desktop_size, ViewportSync } from './phirepass-rdp.viewport';
 import { FitToWidget } from './phirepass-rdp.fit';
@@ -370,6 +371,9 @@ export class PhirepassRdp {
                     break;
                 case ProtocolMessageType.TunnelClosed:
                     this.handle_tunnel_closed(web);
+                    break;
+                case ProtocolMessageType.NodeWaking:
+                    this.statusMessage = waking_message(web);
                     break;
                 default:
                     console.warn('Unknown protocol message type:', web);
