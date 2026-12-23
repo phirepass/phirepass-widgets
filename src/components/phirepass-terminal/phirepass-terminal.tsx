@@ -9,7 +9,7 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { ImageAddon, IImageAddonOptions } from '@xterm/addon-image';
 import init, { Channel as PhirepassChannel } from 'phirepass-channel';
 import type { ChannelFactory, ChannelLike } from '../../common/channel';
-import { ConnectionState, InputMode, ProtocolMessage, ProtocolMessageError, ProtocolMessageType, ProtocolMessageWebAuthSuccess, ProtocolMessageWebError, ProtocolMessageWebTunnelClosed, ProtocolMessageWebTunnelData, ProtocolMessageWebTunnelOpened, waking_message } from '../../common/protocol';
+import { ConnectionState, InputMode, ProtocolMessage, ProtocolMessageError, ProtocolMessageType, ProtocolMessageWebAuthSuccess, ProtocolMessageWebError, ProtocolMessageWebTunnelClosed, ProtocolMessageWebTunnelData, ProtocolMessageWebTunnelOpened, waking_message, WOKE_MESSAGE } from '../../common/protocol';
 
 /**
  * The control character a key produces when Ctrl is held.
@@ -469,12 +469,17 @@ export class PhirepassTerminal {
             this.channel.authenticate(this.token, this.nodeId);
         });
 
+        // A channel replaced by connect_again() closes after its successor
+        // opened; its close is not this widget's.
+        const channel = this.channel;
         this.channel.on_connection_close(() => {
+            if (channel !== this.channel) return;
             this.connectionStateChanged.emit([ConnectionState.Disconnected]);
             this.terminal.reset();
         });
 
         this.channel.on_connection_error((err: Error) => {
+            if (channel !== this.channel) return;
             this.connectionStateChanged.emit([ConnectionState.Error, err]);
         });
 
@@ -499,6 +504,10 @@ export class PhirepassTerminal {
                     break;
                 case ProtocolMessageType.TunnelData:
                     this.handle_tunnel_data(web);
+                    break;
+                case ProtocolMessageType.NodeWoke:
+                    this.terminal.writeln(WOKE_MESSAGE);
+                    this.connect_again();
                     break;
                 case ProtocolMessageType.NodeWaking:
                     this.terminal.writeln(waking_message(web));
@@ -589,6 +598,22 @@ export class PhirepassTerminal {
             default:
                 console.warn('Unknown error kind:', error);
         }
+    }
+
+    /**
+     * The phone woke on another PhirePass server than this connection's (web
+     * frame 121). A new connection, which the relay routes to the phone's
+     * server, signs in and opens again there. Deferred a tick: the frame is
+     * handled inside the channel's own callback, which must return before the
+     * channel is closed.
+     */
+    private connect_again() {
+        setTimeout(() => {
+            this.reset_session_state();
+            this.close_comms();
+            this.open_comms();
+            this.channel.connect();
+        }, 0);
     }
 
     private close_comms() {

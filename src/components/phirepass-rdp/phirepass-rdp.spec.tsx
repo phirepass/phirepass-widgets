@@ -666,4 +666,26 @@ describe('phirepass-rdp', () => {
             expect(channel().disconnect).toHaveBeenCalled();
         });
     });
+
+    // Web frame 121: the phone woke on another server. The widget connects
+    // again, and the old channel's late close does not tear the new one down.
+    it('connects again when the phone woke on another server', async () => {
+        const rendered = await render(h('phirepass-rdp', { ...baseProps }));
+        await waitFor(() => mocks.channels.length === 1, 'the first channel');
+        const first = channel();
+        first.handlers.protocol({
+            version: 1,
+            encoding: 'MessagePack',
+            data: { web: { type: 'NodeWoke', node_id: NODE_ID, msg_id: 3 } },
+        });
+        await waitFor(() => mocks.channels.length === 2, 'a second channel');
+        expect(first.disconnect).toHaveBeenCalled();
+        const second = channel();
+        expect(second.connect).toHaveBeenCalled();
+
+        const states: unknown[] = [];
+        rendered.root.addEventListener('connectionStateChanged', (e: Event) => states.push((e as CustomEvent).detail));
+        first.handlers.close();
+        expect(states).toEqual([]);
+    });
 });

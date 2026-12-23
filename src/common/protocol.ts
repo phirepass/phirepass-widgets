@@ -137,6 +137,17 @@ export type ProtocolMessageWebNodeWaking = {
     type: 'NodeWaking';
 };
 
+/**
+ * After `NodeWaking`: the phone is back, but on another PhirePass server than
+ * this connection's, so the open cannot finish here. The widget connects
+ * again, which reaches the phone's server, and opens again there.
+ */
+export type ProtocolMessageWebNodeWoke = {
+    node_id: string;
+    msg_id?: number;
+    type: 'NodeWoke';
+};
+
 export type ProtocolMessage = {
     version: number;
     encoding: 'MessagePack' | 'JSON';
@@ -145,6 +156,7 @@ export type ProtocolMessage = {
             | ProtocolMessageWebError
             | ProtocolMessageWebAuthSuccess
             | ProtocolMessageWebNodeWaking
+            | ProtocolMessageWebNodeWoke
             | ProtocolMessageWebTunnelOpened
             | ProtocolMessageWebTunnelData
             | ProtocolMessageWebTunnelClosed
@@ -172,12 +184,16 @@ export enum ProtocolMessageType {
     SFTPUploadChunkAck = 'SFTPUploadChunkAck',
     SFTPOpResult = 'SFTPOpResult',
     NodeWaking = 'NodeWaking',
+    NodeWoke = 'NodeWoke',
 }
 
 /** What a widget shows while a sleeping phone is woken. */
 export function waking_message(web: ProtocolMessageWebNodeWaking): string {
     return `Waking the phone, this can take up to ${web.seconds} seconds…`;
 }
+
+/** What a widget shows while it connects again to a phone that woke elsewhere. */
+export const WOKE_MESSAGE = 'The phone is awake. Connecting again…';
 
 export enum InputMode {
     Username,

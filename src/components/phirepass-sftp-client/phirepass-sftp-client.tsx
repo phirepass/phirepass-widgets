@@ -31,6 +31,7 @@ import {
     ProtocolMessageWebTunnelOpened,
     SFTPListItem,
     waking_message,
+    WOKE_MESSAGE,
 } from '../../common/protocol';
 import {
     DOWNLOAD_CHUNK_BYTES,
@@ -1331,12 +1332,17 @@ export class PhirepassSftpClient {
             this.status = 'Authenticating...';
         });
 
+        // A channel replaced by connect_again() closes after its successor
+        // opened; its close is not this widget's.
+        const channel = this.channel;
         this.channel.on_connection_close(() => {
+            if (channel !== this.channel) return;
             this.connectionStateChanged.emit([ConnectionState.Disconnected]);
             this.status = 'Disconnected';
         });
 
         this.channel.on_connection_error((err: Error) => {
+            if (channel !== this.channel) return;
             this.connectionStateChanged.emit([ConnectionState.Error, err]);
             this.status = 'Error ' + err.message;
         });
@@ -1366,6 +1372,10 @@ export class PhirepassSftpClient {
                 case ProtocolMessageType.NodeWaking:
                     this.status = waking_message(web);
                     break;
+                case ProtocolMessageType.NodeWoke:
+                    this.status = WOKE_MESSAGE;
+                    this.connect_again();
+                    break;
                 case ProtocolMessageType.SFTPListItems:
                     this.handle_sftp_list_items(web);
                     break;
@@ -1389,6 +1399,22 @@ export class PhirepassSftpClient {
                     console.warn('Unhandled protocol message type:', (web as { type?: unknown }).type);
             }
         });
+    }
+
+    /**
+     * The phone woke on another PhirePass server than this connection's (web
+     * frame 121). A new connection, which the relay routes to the phone's
+     * server, signs in and opens again there. Deferred a tick: the frame is
+     * handled inside the channel's own callback, which must return before the
+     * channel is closed.
+     */
+    private connect_again() {
+        setTimeout(() => {
+            this.reset_session_state();
+            this.close_comms();
+            this.open_comms();
+            this.channel.connect();
+        }, 0);
     }
 
     private close_comms() {
