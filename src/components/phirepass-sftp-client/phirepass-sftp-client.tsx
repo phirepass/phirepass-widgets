@@ -700,6 +700,14 @@ export class PhirepassSftpClient {
             case ProtocolMessageError.Authentication:
                 this.error_message = error.message || 'An unknown error occurred.';
                 this.show_error = true;
+                // Before the session opened, an error is the node refusing it:
+                // the owner denied it on the phone, or the service is gone. The
+                // socket to the server is still up, but the panel around this
+                // widget must not go on saying "connected".
+                if (this.session_id === undefined) {
+                    this.status = 'Not connected';
+                    this.connectionStateChanged.emit([ConnectionState.Error, new Error(this.error_message)]);
+                }
                 break;
             case ProtocolMessageError.RequiresUsername:
                 this.show_login_screen_username = true;
@@ -728,11 +736,13 @@ export class PhirepassSftpClient {
         this.version = auth.version;
         this.channel.start_heartbeat(this.heartbeatInterval <= 15_000 ? 30_000 : this.heartbeatInterval);
         this.channel.open_sftp_tunnel(this.nodeId, this.serviceId);
-        this.status = 'Connected';
+        // Signed in to the server; the node has yet to open the session.
+        this.status = 'Opening...';
     }
 
     private handle_tunnel_opened(web: ProtocolMessageWebTunnelOpened) {
         this.session_id = web.sid;
+        this.status = 'Connected';
         // this.terminal.reset();
         // this.fit_terminal_safely();
         // this.send_ssh_terminal_resize();
