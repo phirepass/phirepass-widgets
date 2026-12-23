@@ -188,6 +188,36 @@ describe('phirepass-sftp-client', () => {
         });
     });
 
+    describe('a refused session', () => {
+        it('reports an error before the session opened, and says it is not connected', async () => {
+            const { el } = await mount();
+            const states: unknown[] = [];
+            el.addEventListener('connectionStateChanged', (e: CustomEvent) => states.push(e.detail));
+
+            el.handle_error({ type: 'Error', kind: ProtocolMessageError.Generic, message: 'The phone denied this session.' });
+
+            expect(el.status).toBe('Not connected');
+            expect(el.show_error).toBe(true);
+            expect(states).toHaveLength(1);
+            const [state, cause] = states[0] as [string, Error];
+            expect(state).toBe('error');
+            expect(cause.message).toBe('The phone denied this session.');
+        });
+
+        it('leaves an open session connected when a later error arrives', async () => {
+            const { el } = await mount();
+            el.session_id = 7;
+            el.status = 'Connected';
+            const states: unknown[] = [];
+            el.addEventListener('connectionStateChanged', (e: CustomEvent) => states.push(e.detail));
+
+            el.handle_error({ type: 'Error', kind: ProtocolMessageError.Generic, message: 'No such file' });
+
+            expect(el.status).toBe('Connected');
+            expect(states).toHaveLength(0);
+        });
+    });
+
     describe('operation round trip', () => {
         it('resolves when the matching result arrives', async () => {
             const { el } = await mount();
