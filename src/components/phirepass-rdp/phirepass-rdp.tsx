@@ -11,6 +11,7 @@ import {
     ProtocolMessageWebRDPAuthorized,
     ProtocolMessageWebTunnelClosed,
     waking_message,
+    WOKE_MESSAGE,
 } from '../../common/protocol';
 import { measure_initial_desktop_size, ViewportSync } from './phirepass-rdp.viewport';
 import { FitToWidget } from './phirepass-rdp.fit';
@@ -344,12 +345,17 @@ export class PhirepassRdp {
             this.channel.authenticate(this.token, this.nodeId);
         });
 
+        // A channel replaced by connect_again() closes after its successor
+        // opened; its close is not this widget's.
+        const channel = this.channel;
         this.channel.on_connection_close(() => {
+            if (channel !== this.channel) return;
             this.connectionStateChanged.emit([ConnectionState.Disconnected]);
             this.teardown_client();
         });
 
         this.channel.on_connection_error((err: Error) => {
+            if (channel !== this.channel) return;
             this.connectionStateChanged.emit([ConnectionState.Error, err]);
         });
 
@@ -372,6 +378,10 @@ export class PhirepassRdp {
                 case ProtocolMessageType.TunnelClosed:
                     this.handle_tunnel_closed(web);
                     break;
+                case ProtocolMessageType.NodeWoke:
+                    this.statusMessage = WOKE_MESSAGE;
+                    this.connect_again();
+                    break;
                 case ProtocolMessageType.NodeWaking:
                     this.statusMessage = waking_message(web);
                     break;
@@ -379,6 +389,22 @@ export class PhirepassRdp {
                     console.warn('Unknown protocol message type:', web);
             }
         });
+    }
+
+    /**
+     * The phone woke on another PhirePass server than this connection's (web
+     * frame 121). A new connection, which the relay routes to the phone's
+     * server, signs in and opens again there. Deferred a tick: the frame is
+     * handled inside the channel's own callback, which must return before the
+     * channel is closed.
+     */
+    private connect_again() {
+        setTimeout(() => {
+            this.reset_session_state();
+            this.close_comms();
+            this.open_comms();
+            this.channel.connect();
+        }, 0);
     }
 
     private close_comms() {
