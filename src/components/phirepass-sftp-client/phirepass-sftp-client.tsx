@@ -117,6 +117,19 @@ export class PhirepassSftpClient {
      * about any of its chunks can be routed back to it. */
     private activeUploadMsgId?: number;
     private activeUploadId?: number;
+    /**
+     * The browser's file chooser is open. On a phone it may hand over to the
+     * camera, which puts the browser in the background for long enough that
+     * the system drops its socket. The page removes this widget when it reports
+     * a disconnect, and the photo would come back to nothing, so a drop is
+     * kept quiet until the chooser returns.
+     */
+    private picking = false;
+    private lost_while_picking = false;
+    /** An upload asked for but not yet answered by the agent. */
+    private startingUpload?: File;
+    /** A picked file waiting for a new connection to open. */
+    private heldUpload?: File;
     private pendingDownloadStarts = new Map<number, PendingDownloadStart>();
     private activeDownloads = new Map<number, ActiveDownload>();
     private activeDownloadMsgId?: number;
@@ -416,6 +429,7 @@ export class PhirepassSftpClient {
         this.connected = false;
         this.domReady = false;
         this.runtimeReady = false;
+        this.forget_picked_upload();
         this.cancel_active_upload();
         this.cancel_active_download();
         this.clear_pending_operations();
@@ -706,6 +720,7 @@ export class PhirepassSftpClient {
                 // socket to the server is still up, but the panel around this
                 // widget must not go on saying "connected".
                 if (this.session_id === undefined) {
+                    this.heldUpload = undefined;
                     this.status = 'Not connected';
                     this.connectionStateChanged.emit([ConnectionState.Error, new Error(this.error_message)]);
                 }
@@ -748,6 +763,12 @@ export class PhirepassSftpClient {
         // this.fit_terminal_safely();
         // this.send_ssh_terminal_resize();
         this.channel.send_sftp_list_data(this.nodeId, this.session_id!, this.current_dir);
+
+        const held = this.heldUpload;
+        this.heldUpload = undefined;
+        if (held) {
+            void this.upload_file(held, false);
+        }
     }
 
     private handle_sftp_list_items(web: ProtocolMessageWebSFTPListItems) {
@@ -1088,7 +1109,11 @@ export class PhirepassSftpClient {
         }
     }
 
-    private async upload_file(fileToUpload: File) {
+    /**
+     * `resumable`: if the connection turns out to be gone before the agent has
+     * answered, connect again and start over, once.
+     */
+    private async upload_file(fileToUpload: File, resumable = true) {
         if (!this.session_id) {
             return;
         }
@@ -1121,6 +1146,8 @@ export class PhirepassSftpClient {
             });
         });
 
+        this.startingUpload = resumable ? fileToUpload : undefined;
+
         try {
             this.channel.send_sftp_upload_start(
                 this.nodeId,
@@ -1133,6 +1160,7 @@ export class PhirepassSftpClient {
             );
 
             const uploadId = await uploadStart;
+            this.startingUpload = undefined;
             this.activeUploadMsgId = msgId;
             this.activeUploadId = uploadId;
             let uploadedBytes = 0;
@@ -1189,12 +1217,17 @@ export class PhirepassSftpClient {
             this.status = 'Connected';
             this.refresh_directory();
         } catch (err) {
+            if (this.startingUpload === fileToUpload) {
+                this.startingUpload = undefined;
+            }
             if ((err as Error).message !== 'Upload cancelled') {
                 this.show_error = true;
                 this.error_message = err instanceof Error ? err.message : 'Upload failed';
             }
             this.upload_finished = false;
-            this.status = 'Connected';
+            if (!this.heldUpload) {
+                this.status = 'Connected';
+            }
         } finally {
             if (this.activeUploadMsgId === msgId) {
                 this.activeUploadMsgId = undefined;
@@ -1337,12 +1370,16 @@ export class PhirepassSftpClient {
         const channel = this.channel;
         this.channel.on_connection_close(() => {
             if (channel !== this.channel) return;
+            if (this.keep_upload_through_close()) return;
+            this.heldUpload = undefined;
             this.connectionStateChanged.emit([ConnectionState.Disconnected]);
             this.status = 'Disconnected';
         });
 
         this.channel.on_connection_error((err: Error) => {
             if (channel !== this.channel) return;
+            // The close that follows decides what becomes of the upload.
+            if (this.picking || this.startingUpload) return;
             this.connectionStateChanged.emit([ConnectionState.Error, err]);
             this.status = 'Error ' + err.message;
         });
@@ -1417,6 +1454,47 @@ export class PhirepassSftpClient {
         }, 0);
     }
 
+    /** Whether a closed connection is one an upload will replace, so not yet a disconnect. */
+    private keep_upload_through_close(): boolean {
+        if (this.picking) {
+            this.lost_while_picking = true;
+            this.channel.stop_heartbeat();
+            return true;
+        }
+
+        if (this.startingUpload) {
+            const file = this.startingUpload;
+            this.startingUpload = undefined;
+            this.resume_with(file);
+            return true;
+        }
+
+        return false;
+    }
+
+    /** Replace a lost connection and, once it opens, upload `file` to the folder that was open. */
+    private resume_with(file?: File) {
+        this.lost_while_picking = false;
+        this.heldUpload = file;
+        // Ended here, quietly: closing the old connection would report it as failed.
+        this.pendingUploadStarts.forEach((pending) => {
+            window.clearTimeout(pending.timeout);
+            pending.reject(new Error('Upload cancelled'));
+        });
+        this.pendingUploadStarts.clear();
+        this.session_id = undefined;
+        this.show_loader = true;
+        this.status = 'Reconnecting...';
+        this.connect_again();
+    }
+
+    private forget_picked_upload() {
+        this.picking = false;
+        this.lost_while_picking = false;
+        this.startingUpload = undefined;
+        this.heldUpload = undefined;
+    }
+
     private close_comms() {
         this.cancel_active_upload();
         this.cancel_active_download();
@@ -1470,6 +1548,7 @@ export class PhirepassSftpClient {
 
 
     private disconnect_session() {
+        this.forget_picked_upload();
         this.close_comms();
         this.session_id = undefined;
         this.show_loader = false;
@@ -1990,22 +2069,40 @@ export class PhirepassSftpClient {
     }
 
     private open_upload_picker() {
+        this.picking = true;
+        this.lost_while_picking = false;
         this.uploadInputEl?.click();
     }
+
+    /** The chooser was closed without a file. */
+    private on_upload_dismissed = () => {
+        this.picking = false;
+        if (this.lost_while_picking) {
+            this.resume_with();
+        }
+    };
 
     private on_upload_selected(event: Event) {
         const input = event.target as HTMLInputElement;
         const selectedFile = input.files?.[0];
 
         if (!selectedFile) {
+            this.on_upload_dismissed();
             return;
         }
 
-        void this.upload_file(selectedFile);
+        this.picking = false;
+        if (this.lost_while_picking) {
+            this.resume_with(selectedFile);
+        } else {
+            void this.upload_file(selectedFile);
+        }
         input.value = '';
     }
 
     private cancel_upload() {
+        this.startingUpload = undefined;
+        this.heldUpload = undefined;
         this.cancel_active_upload();
         this.show_upload_modal = false;
         this.upload_file_name = '';
@@ -2218,7 +2315,12 @@ export class PhirepassSftpClient {
                         </nav>}
                         <input
                             type="file"
-                            ref={(el) => this.uploadInputEl = el as HTMLInputElement}
+                            ref={(el) => {
+                                this.uploadInputEl = el as HTMLInputElement;
+                                // Stencil's JSX types have no onCancel. Added once,
+                                // however often this ref runs: it is the same function.
+                                el?.addEventListener('cancel', this.on_upload_dismissed);
+                            }}
                             onChange={(event) => this.on_upload_selected(event)}
                             style={{ display: 'none' }}
                         />

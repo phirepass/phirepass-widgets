@@ -596,6 +596,115 @@ describe('phirepass-sftp-client', () => {
         });
     });
 
+    // A phone's camera puts the browser in the background, and the system drops
+    // its socket. The page removes the widget once it reports a disconnect.
+    describe('uploads whose connection drops while the file is chosen', () => {
+        const tick = () => new Promise((r) => setTimeout(r, 5));
+        const photo = () => new File([new Uint8Array(10)], 'photo.jpg');
+        const closed = (channel: any) => channel.on_connection_close.mock.calls[0][0]();
+        const failed = (channel: any) => channel.on_connection_error.mock.calls[0][0](new Error('gone'));
+        const chosen = (el: any, files: File[]) => el.on_upload_selected({ target: { files, value: 'x' } });
+
+        async function opened() {
+            const { el } = await mount();
+            const states: string[] = [];
+            el.addEventListener('connectionStateChanged', (e: any) => states.push(e.detail[0]));
+            el.session_id = 7;
+            el.current_dir = '/photos';
+            el.uploadInputEl = { click: vi.fn() };
+            const first = el.channel;
+            first.send_sftp_upload_start = vi.fn();
+            return { el, states, first };
+        }
+
+        /** The new connection's session opens, with its own upload spy. */
+        function reopen(el: any) {
+            el.channel.send_sftp_upload_start = vi.fn();
+            el.handle_tunnel_opened({ type: 'TunnelOpened', sid: 9 });
+            return el.channel.send_sftp_upload_start;
+        }
+
+        it('says nothing, connects again and uploads to the same folder', async () => {
+            const { el, states, first } = await opened();
+            el.open_upload_picker();
+            failed(first);
+            closed(first);
+            expect(states).toEqual([]);
+
+            chosen(el, [photo()]);
+            await tick();
+            expect(el.channel).not.toBe(first);
+            expect(el.channel.connect).toHaveBeenCalled();
+
+            const start = reopen(el);
+            expect(start.mock.calls[0].slice(1, 4)).toEqual([9, 'photo.jpg', '/photos']);
+            expect(states).toEqual([]);
+            expect(el.show_error).toBe(false);
+        });
+
+        it('starts over when the drop is only noticed after the file is back', async () => {
+            const { el, states, first } = await opened();
+            el.open_upload_picker();
+            chosen(el, [photo()]);
+            expect(first.send_sftp_upload_start).toHaveBeenCalledTimes(1);
+
+            failed(first);
+            closed(first);
+            await tick();
+            const start = reopen(el);
+            expect(start).toHaveBeenCalledTimes(1);
+            expect(states).toEqual([]);
+            expect(el.show_error).toBe(false);
+        });
+
+        it('tries once: a second drop is a disconnect', async () => {
+            const { el, states, first } = await opened();
+            el.open_upload_picker();
+            closed(first);
+            chosen(el, [photo()]);
+            await tick();
+            closed(el.channel);
+            expect(states).toEqual(['disconnected']);
+            expect(el.heldUpload).toBeUndefined();
+        });
+
+        it('connects again, with nothing to upload, when the chooser is dismissed', async () => {
+            const { el, first } = await opened();
+            el.open_upload_picker();
+            closed(first);
+            el.shadowRoot.querySelector('input[type="file"]').dispatchEvent(new Event('cancel'));
+            await tick();
+            expect(el.channel).not.toBe(first);
+            expect(reopen(el)).not.toHaveBeenCalled();
+        });
+
+        it('drops the waiting photo when the user cancels while it reconnects', async () => {
+            const { el, first } = await opened();
+            el.open_upload_picker();
+            chosen(el, [photo()]);
+            closed(first);
+            await tick();
+            el.cancel_upload();
+            expect(reopen(el)).not.toHaveBeenCalled();
+        });
+
+        it('still reports a drop with no chooser open', async () => {
+            const { el, states, first } = await opened();
+            closed(first);
+            expect(states).toEqual(['disconnected']);
+            expect(el.channel).toBe(first);
+        });
+
+        it('leaves a kept connection alone', async () => {
+            const { el, first } = await opened();
+            el.open_upload_picker();
+            chosen(el, [photo()]);
+            await tick();
+            expect(el.channel).toBe(first);
+            expect(first.send_sftp_upload_start).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('console (PHSS-SEC-005)', () => {
         afterEach(() => {
             vi.restoreAllMocks();
