@@ -38,6 +38,7 @@ vi.mock('phirepass-channel', () => {
 });
 
 import './phirepass-sftp-client';
+import { NotEnoughRoom } from './browser-storage';
 import { ProtocolMessageError, SFTPListItem } from '../../common/protocol';
 
 function entry(
@@ -527,15 +528,54 @@ describe('phirepass-sftp-client', () => {
             expect(el.activeDownloads.get(msgId).sink.kind).toBe('memory');
         });
 
-        it('refuses a file too large for memory when the browser cannot stream it', async () => {
+        it('streams a large file through the browser storage where there is no picker', async () => {
             const { el } = await mount();
+            const target = fakeWritable();
             el.pick_save_target = undefined;
+            el.store_in_browser = vi.fn(() => Promise.resolve(target.writable));
+
+            const msgId = await begin(el, 5000 * MiB, 2);
+            expect(el.store_in_browser).toHaveBeenCalledWith('big.iso', 5000 * MiB);
+            chunk(el, msgId, 0, bytes(65536));
+            chunk(el, msgId, 1, bytes(10));
+            await flush();
+
+            expect(target.writes).toEqual([{ position: 0, length: 65536 }, { position: 65536, length: 10 }]);
+            expect(target.writable.close).toHaveBeenCalledTimes(1);
+            expect(el.download_finished).toBe(true);
+        });
+
+        it('uses the browser storage when the picker is refused', async () => {
+            const { el } = await mount();
+            el.pick_save_target = vi.fn(() => Promise.reject(new Error('cross-origin frame')));
+            el.store_in_browser = vi.fn(() => Promise.resolve(fakeWritable().writable));
             const msgId = await begin(el, 600 * MiB, 9600);
 
-            expect(msgId).toBeUndefined();
-            expect(el.channel.send_sftp_download_start).not.toHaveBeenCalled();
+            expect(el.activeDownloads.get(msgId).sink.kind).toBe('disk');
+        });
+
+        it('has no maximum size where memory is all there is', async () => {
+            const { el } = await mount();
+            el.pick_save_target = undefined;
+            el.store_in_browser = vi.fn(() => Promise.reject(new Error('private window')));
+            const msgId = await begin(el, 5000 * MiB, 80000);
+
+            expect(el.activeDownloads.get(msgId).sink.kind).toBe('memory');
+            expect(el.show_error).toBe(false);
+        });
+
+        it('says so when the disk has no room, unless the file fits in memory', async () => {
+            const { el } = await mount();
+            el.pick_save_target = undefined;
+            el.store_in_browser = vi.fn(() => Promise.reject(new NotEnoughRoom(300 * MiB)));
+            const small = await begin(el, 400 * MiB, 6400);
+            expect(el.activeDownloads.get(small).sink.kind).toBe('memory');
+            el.cancel_download();
+
+            const big = await begin(el, 5000 * MiB, 80000);
+            expect(big).toBeUndefined();
             expect(el.show_error).toBe(true);
-            expect(el.error_message).toMatch(/scp/);
+            expect(el.error_message).toMatch(/room for 300/);
         });
 
         it('does nothing when the user closes the save picker', async () => {

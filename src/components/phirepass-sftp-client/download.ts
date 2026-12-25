@@ -10,17 +10,18 @@
 export const DOWNLOAD_CHUNK_BYTES = 64 * 1024;
 
 /**
- * At or above this size a download streams to a file the user picks, where the
- * browser can (`showSaveFilePicker`), instead of being held in memory.
+ * At or above this size a download streams to disk instead of being held in
+ * memory: to a file the user picks, where the browser can
+ * (`showSaveFilePicker`), or else to the browser's storage.
  */
 export const DOWNLOAD_STREAM_MIN_BYTES = 64 * 1024 * 1024;
 
 /**
- * The most a download may hold in memory. Assembling the Blob briefly needs
- * about twice this, so above it a browser that cannot stream to disk is told
- * so rather than left to crash the tab.
+ * A file up to this size may be held in memory when the browser's storage has
+ * no room for it. Not a maximum: where there is no storage at all, a download
+ * of any size is held in memory.
  */
-export const DOWNLOAD_MEMORY_MAX_BYTES = 512 * 1024 * 1024;
+export const DOWNLOAD_MEMORY_SAFE_BYTES = 512 * 1024 * 1024;
 
 /** The slice of `FileSystemWritableFileStream` a disk download uses. */
 export type DownloadWritable = {

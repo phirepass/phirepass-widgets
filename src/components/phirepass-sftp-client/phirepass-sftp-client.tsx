@@ -35,10 +35,11 @@ import {
 } from '../../common/protocol';
 import {
     DOWNLOAD_CHUNK_BYTES,
-    DOWNLOAD_MEMORY_MAX_BYTES,
+    DOWNLOAD_MEMORY_SAFE_BYTES,
     DOWNLOAD_STREAM_MIN_BYTES,
     DownloadWritable,
 } from './download';
+import { NotEnoughRoom, remove_leftovers, store_in_browser } from './browser-storage';
 
 type PendingUploadStart = {
     timeout: number;
@@ -60,8 +61,9 @@ type PendingDownloadStart = {
 
 /**
  * Where a download's bytes go. `memory` assembles a Blob at the end, as every
- * download used to; `disk` writes each chunk to its place in the picked file
- * as it arrives, so memory stays flat whatever the file's size.
+ * download used to; `disk` writes each chunk to its place in the picked file,
+ * or in one in the browser's storage, as it arrives, so memory stays flat
+ * whatever the file's size.
  */
 type DownloadSink =
     | { kind: 'memory'; chunks: Map<number, Uint8Array> }
@@ -422,6 +424,7 @@ export class PhirepassSftpClient {
         // this.setup_terminal();
         this.open_comms();
         this.runtimeReady = true;
+        void remove_leftovers();
 
         if (!this.nodeId) {
             console.warn('Prop node_id is not set. Cannot connect to terminal.');
@@ -524,6 +527,9 @@ export class PhirepassSftpClient {
                   return (await handle.createWritable()) as DownloadWritable;
               }
             : undefined;
+
+    /** Where a large file goes without a picker. A member for the same reason. */
+    private store_in_browser = store_in_browser;
 
     /**
      * Tell the agent to stop a transfer (PHSS-REL-006). Without this the
@@ -891,10 +897,8 @@ export class PhirepassSftpClient {
             .sort((a, b) => a[0] - b[0])
             .map(([, data]) => data);
 
-        // Normalize to fresh ArrayBuffer-backed views for BlobPart compatibility.
-        const blobParts: BlobPart[] = sortedChunks.map((chunk) => new Uint8Array(chunk));
-
-        const blob = new Blob(blobParts, { type: 'application/octet-stream' });
+        // Not copied first: this may be a file of any size.
+        const blob = new Blob(sortedChunks as BlobPart[], { type: 'application/octet-stream' });
         const objectUrl = URL.createObjectURL(blob);
         const anchor = document.createElement('a');
         anchor.href = objectUrl;
@@ -1023,34 +1027,45 @@ export class PhirepassSftpClient {
      * the file picker still has the click that started the download — browsers
      * refuse `showSaveFilePicker` without one.
      *
-     * Resolves `null` when the download should not start: the user closed the
-     * picker, or the file is too large to hold in memory and this browser
-     * cannot stream it to disk.
+     * There is no maximum size. Resolves `null` when the download should not
+     * start: the user closed the picker, or the disk has no room for the file.
      */
     private async choose_download_sink(item: SFTPListItem): Promise<DownloadSink | null> {
         const size = item.attributes.size;
+        const disk = (writable: DownloadWritable): DownloadSink => ({
+            kind: 'disk',
+            writable,
+            queue: Promise.resolve(),
+            failed: false,
+        });
 
         if (size >= DOWNLOAD_STREAM_MIN_BYTES && this.pick_save_target) {
             try {
-                const writable = await this.pick_save_target(item.name);
-                return { kind: 'disk', writable, queue: Promise.resolve(), failed: false };
+                return disk(await this.pick_save_target(item.name));
             } catch (err) {
                 if (err instanceof Error && err.name === 'AbortError') {
                     return null;
                 }
-                // A picker refused for another reason (a cross-origin frame, a
-                // policy) still leaves the in-memory path for files it can hold.
-                console.warn('Save picker unavailable, downloading in memory:', err);
+                // Refused for another reason: a cross-origin frame, a policy.
+                console.warn('Save picker unavailable:', err);
             }
         }
 
-        if (size > DOWNLOAD_MEMORY_MAX_BYTES) {
-            this.show_error = true;
-            this.error_message =
-                `"${item.name}" is ${this.format_size(size)}. This browser can only download files up to ` +
-                `${this.format_size(DOWNLOAD_MEMORY_MAX_BYTES)} here; use Chrome or Edge, which save large files ` +
-                `straight to disk, or copy it with scp.`;
-            return null;
+        if (size >= DOWNLOAD_STREAM_MIN_BYTES) {
+            try {
+                return disk(await this.store_in_browser(item.name, size));
+            } catch (err) {
+                if (err instanceof NotEnoughRoom && size > DOWNLOAD_MEMORY_SAFE_BYTES) {
+                    this.show_error = true;
+                    this.error_message =
+                        `"${item.name}" is ${this.format_size(size)}, and this browser has room for ` +
+                        `${this.format_size(err.available)}. Allow this site more storage if the browser asks, ` +
+                        `free some disk space, or use Chrome or Edge, which save straight to the file you pick.`;
+                    return null;
+                }
+                // A private window or an older Safari: memory is all there is.
+                console.warn('Browser storage unavailable, downloading in memory:', err);
+            }
         }
 
         return { kind: 'memory', chunks: new Map<number, Uint8Array>() };
