@@ -345,13 +345,28 @@
 
                     tbody {
 
-                        tr.empty {
+                        tr.note {
                             cursor: default;
 
                             td {
                                 color: hsl(var(--muted-foreground));
                                 text-align: center;
                                 padding: 18px 8px;
+                                white-space: normal;
+                            }
+
+                            .show-more {
+                                appearance: none;
+                                background: none;
+                                border: 0;
+                                padding: 4px;
+                                font: inherit;
+                                color: hsl(var(--primary));
+                                cursor: pointer;
+
+                                &:hover {
+                                    text-decoration: underline;
+                                }
                             }
 
                             &:hover {

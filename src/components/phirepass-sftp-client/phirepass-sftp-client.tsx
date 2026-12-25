@@ -96,6 +96,15 @@ type PromptKind = 'mkdir' | 'rename';
 
 type SortKey = 'name' | 'size' | 'modified';
 
+/**
+ * Rows drawn at first, and added by each "Show more". A row is about thirty
+ * elements, so a folder of 50,000 entries drawn whole hangs the page.
+ */
+const ROWS_STEP = 500;
+
+/** One collator for every comparison: `localeCompare` with options builds its own each time. */
+const by_name = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 // https://sweet-sftp-view.lovable.app/
 
 @Component({
@@ -266,6 +275,17 @@ export class PhirepassSftpClient {
 
     @State()
     listing: Array<SFTPListItem> = [];
+
+    /** The folder holds more than `listing`: the agent stops at a maximum. */
+    @State()
+    listing_truncated = false;
+
+    /** How many of the rows are drawn; see ROWS_STEP. */
+    @State()
+    rows_shown = ROWS_STEP;
+
+    /** `listing` in order, kept until it or the order changes: a render must not sort it again. */
+    private sorted?: { listing: Array<SFTPListItem>; key: SortKey; asc: boolean; rows: Array<SFTPListItem> };
 
     @State()
     show_content = false;
@@ -780,9 +800,11 @@ export class PhirepassSftpClient {
         // the next one hides most of what you just navigated to.
         if (web.path !== this.current_dir) {
             this.filter = '';
+            this.rows_shown = ROWS_STEP;
         }
 
         this.listing = web.dir.items;
+        this.listing_truncated = web.truncated ?? false;
         this.current_dir = web.path;
         this.breadcrumbs = web.path.split('/').map((path, index, arr) => {
             if (path === '' && index === 0) {
@@ -1556,6 +1578,8 @@ export class PhirepassSftpClient {
         this.breadcrumbs = [];
         this.current_dir = '.';
         this.listing = [];
+        this.listing_truncated = false;
+        this.rows_shown = ROWS_STEP;
         this.show_navigation = false;
         this.show_login_screen_username = false;
         this.show_login_screen_password = false;
@@ -1964,6 +1988,8 @@ export class PhirepassSftpClient {
     }
 
     private toggle_sort(key: SortKey) {
+        this.rows_shown = ROWS_STEP;
+
         if (this.sort_key === key) {
             this.sort_asc = !this.sort_asc;
             return;
@@ -1979,29 +2005,33 @@ export class PhirepassSftpClient {
      */
     private visible_listing(): Array<SFTPListItem> {
         const needle = this.filter.trim().toLowerCase();
-        const rows = needle
-            ? this.listing.filter((item) => item.name.toLowerCase().includes(needle))
-            : [...this.listing];
+        const rows = this.sorted_listing();
+        return needle ? rows.filter((item) => item.name.toLowerCase().includes(needle)) : rows;
+    }
 
-        const direction = this.sort_asc ? 1 : -1;
+    private sorted_listing(): Array<SFTPListItem> {
+        const { listing, sort_key: key, sort_asc: asc } = this;
+        if (this.sorted?.listing === listing && this.sorted.key === key && this.sorted.asc === asc) {
+            return this.sorted.rows;
+        }
 
-        return rows.sort((a, b) => {
+        const direction = asc ? 1 : -1;
+        const rows = [...listing].sort((a, b) => {
             if (a.kind !== b.kind) {
                 return a.kind === 'Folder' ? -1 : 1;
             }
 
-            switch (this.sort_key) {
+            switch (key) {
                 case 'size':
                     return direction * ((a.attributes.size ?? 0) - (b.attributes.size ?? 0));
                 case 'modified':
                     return direction * ((a.attributes.modified ?? 0) - (b.attributes.modified ?? 0));
                 default:
-                    return direction * a.name.localeCompare(b.name, undefined, {
-                        numeric: true,
-                        sensitivity: 'base',
-                    });
+                    return direction * by_name.compare(a.name, b.name);
             }
         });
+        this.sorted = { listing, key, asc, rows };
+        return rows;
     }
 
     private sort_indicator(key: SortKey): string {
@@ -2248,6 +2278,9 @@ export class PhirepassSftpClient {
     }
 
     render() {
+        const rows = this.visible_listing();
+        const more = rows.length - this.rows_shown;
+
         return (
             <Host class={{
                 'default': !this.max,
@@ -2290,7 +2323,10 @@ export class PhirepassSftpClient {
                                     placeholder="Filter"
                                     aria-label="Filter this directory"
                                     value={this.filter}
-                                    onInput={(event) => this.filter = (event.target as HTMLInputElement).value}
+                                    onInput={(event) => {
+                                        this.filter = (event.target as HTMLInputElement).value;
+                                        this.rows_shown = ROWS_STEP;
+                                    }}
                                 />
                                 <button type="button" class="action" onClick={() => this.go_to_parent_directory()} title="Go to parent directory" aria-label="Go to parent directory">
                                     <img src={go_up} alt="Go up" />
@@ -2341,7 +2377,7 @@ export class PhirepassSftpClient {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {this.visible_listing().map((item, index) => (
+                                    {rows.slice(0, this.rows_shown).map((item, index) => (
                                         <tr key={index} class={{
                                             'selected': this.is_selected(item),
                                         }} onClick={() => this.list_directory(item)}>
@@ -2427,9 +2463,24 @@ export class PhirepassSftpClient {
                                             </td>
                                         </tr>
                                     ))}
-                                    {this.visible_listing().length === 0 &&
-                                        <tr class="empty">
+                                    {rows.length === 0 &&
+                                        <tr class="note">
                                             <td colSpan={6}>{this.filter ? `Nothing here matches "${this.filter}".` : 'This directory is empty.'}</td>
+                                        </tr>
+                                    }
+                                    {more > 0 &&
+                                        <tr class="note">
+                                            <td colSpan={6}>
+                                                {`Showing ${this.rows_shown.toLocaleString()} of ${rows.length.toLocaleString()}. `}
+                                                <button type="button" class="show-more" onClick={() => this.rows_shown += ROWS_STEP}>
+                                                    {`Show ${Math.min(more, ROWS_STEP).toLocaleString()} more`}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                    {this.listing_truncated &&
+                                        <tr class="note truncated">
+                                            <td colSpan={6}>{`This directory is too big to list in full. Only ${this.listing.length.toLocaleString()} of its entries are here, and the filter and sorting cover only those.`}</td>
                                         </tr>
                                     }
                                 </tbody>

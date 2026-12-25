@@ -145,6 +145,85 @@ describe('phirepass-sftp-client', () => {
         });
     });
 
+    describe('long listings (PHSS-PERF-003)', () => {
+        /** Hands the widget a listing of `count` files as the channel would. */
+        async function listed(count: number, over: { path?: string; truncated?: boolean } = {}) {
+            const mounted = await mount();
+            const list = async (n: number, { path = '/srv', truncated = undefined as boolean | undefined } = {}) => {
+                const items = Array.from({ length: n }, (_, i) => entry(`f${i}`, 'File', {}, path));
+                const web = { type: 'SFTPListItems', sid: 1, path, dir: { ...entry('srv', 'Folder'), items }, truncated };
+                mounted.el.channel.on_protocol_message.mock.calls[0][0]({ data: { web } });
+                await mounted.waitForChanges();
+            };
+            await list(count, over);
+            const all = (selector: string) => [...mounted.el.shadowRoot!.querySelectorAll(selector)] as HTMLElement[];
+            return { ...mounted, list, names: () => all('tbody .name').map((el) => el.textContent), notes: () => all('tr.note'), all };
+        }
+
+        it('draws a short folder whole and adds nothing to it', async () => {
+            const { names, notes } = await listed(500);
+            expect(names()).toHaveLength(500);
+            expect(notes()).toHaveLength(0);
+        });
+
+        it('draws a long one a page at a time, in order', async () => {
+            const { names, notes, all, waitForChanges } = await listed(1100);
+            expect(names()).toHaveLength(500);
+            expect(names()[499]).toBe('f499');
+            expect(notes()[0].textContent).toContain(`Showing 500 of ${(1100).toLocaleString()}`);
+
+            all('.show-more')[0].click();
+            await waitForChanges();
+            expect(names()).toHaveLength(1000);
+            expect(all('.show-more')[0].textContent).toBe('Show 100 more');
+
+            all('.show-more')[0].click();
+            await waitForChanges();
+            expect(names()).toHaveLength(1100);
+            expect(notes()).toHaveLength(0);
+        });
+
+        it('filters and sorts what is not drawn too', async () => {
+            const { el, names, waitForChanges } = await listed(1100);
+            el.filter = 'f1099';
+            await waitForChanges();
+            expect(names()).toEqual(['f1099']);
+
+            el.filter = '';
+            el.toggle_sort('name');
+            await waitForChanges();
+            expect(names()[0]).toBe('f1099');
+        });
+
+        it('keeps the rows shown through a refresh, and starts over in another folder', async () => {
+            const { names, all, list, waitForChanges } = await listed(1100);
+            all('.show-more')[0].click();
+            await waitForChanges();
+
+            await list(1100);
+            expect(names()).toHaveLength(1000);
+            await list(1100, { path: '/etc' });
+            expect(names()).toHaveLength(500);
+        });
+
+        it('says when the agent left entries out, and stops when it no longer does', async () => {
+            const { notes, list } = await listed(3, { truncated: true });
+            expect(notes()).toHaveLength(1);
+            expect(notes()[0].textContent).toContain('Only 3 of its entries are here');
+
+            await list(3);
+            expect(notes()).toHaveLength(0);
+        });
+
+        it('sorts a listing once, not on every render', async () => {
+            const { el } = await listed(3);
+            const rows = el.visible_listing();
+            expect(el.visible_listing()).toBe(rows);
+            el.listing = [...el.listing];
+            expect(el.visible_listing()).not.toBe(rows);
+        });
+    });
+
     describe('permissions dialog', () => {
         it('toggles a bit without disturbing the others', async () => {
             const { el } = await mount();
