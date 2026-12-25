@@ -38,6 +38,7 @@ vi.mock('phirepass-channel', () => {
 });
 
 import './phirepass-sftp-client';
+import { NotEnoughRoom } from './browser-storage';
 import { ProtocolMessageError, SFTPListItem } from '../../common/protocol';
 
 function entry(
@@ -142,6 +143,85 @@ describe('phirepass-sftp-client', () => {
 
             expect(el.visible_listing().map((i: SFTPListItem) => i.name)).toEqual(['README.md']);
             expect(el.listing).toHaveLength(2);
+        });
+    });
+
+    describe('long listings (PHSS-PERF-003)', () => {
+        /** Hands the widget a listing of `count` files as the channel would. */
+        async function listed(count: number, over: { path?: string; truncated?: boolean } = {}) {
+            const mounted = await mount();
+            const list = async (n: number, { path = '/srv', truncated = undefined as boolean | undefined } = {}) => {
+                const items = Array.from({ length: n }, (_, i) => entry(`f${i}`, 'File', {}, path));
+                const web = { type: 'SFTPListItems', sid: 1, path, dir: { ...entry('srv', 'Folder'), items }, truncated };
+                mounted.el.channel.on_protocol_message.mock.calls[0][0]({ data: { web } });
+                await mounted.waitForChanges();
+            };
+            await list(count, over);
+            const all = (selector: string) => [...mounted.el.shadowRoot!.querySelectorAll(selector)] as HTMLElement[];
+            return { ...mounted, list, names: () => all('tbody .name').map((el) => el.textContent), notes: () => all('tr.note'), all };
+        }
+
+        it('draws a short folder whole and adds nothing to it', async () => {
+            const { names, notes } = await listed(500);
+            expect(names()).toHaveLength(500);
+            expect(notes()).toHaveLength(0);
+        });
+
+        it('draws a long one a page at a time, in order', async () => {
+            const { names, notes, all, waitForChanges } = await listed(1100);
+            expect(names()).toHaveLength(500);
+            expect(names()[499]).toBe('f499');
+            expect(notes()[0].textContent).toContain(`Showing 500 of ${(1100).toLocaleString()}`);
+
+            all('.show-more')[0].click();
+            await waitForChanges();
+            expect(names()).toHaveLength(1000);
+            expect(all('.show-more')[0].textContent).toBe('Show 100 more');
+
+            all('.show-more')[0].click();
+            await waitForChanges();
+            expect(names()).toHaveLength(1100);
+            expect(notes()).toHaveLength(0);
+        });
+
+        it('filters and sorts what is not drawn too', async () => {
+            const { el, names, waitForChanges } = await listed(1100);
+            el.filter = 'f1099';
+            await waitForChanges();
+            expect(names()).toEqual(['f1099']);
+
+            el.filter = '';
+            el.toggle_sort('name');
+            await waitForChanges();
+            expect(names()[0]).toBe('f1099');
+        });
+
+        it('keeps the rows shown through a refresh, and starts over in another folder', async () => {
+            const { names, all, list, waitForChanges } = await listed(1100);
+            all('.show-more')[0].click();
+            await waitForChanges();
+
+            await list(1100);
+            expect(names()).toHaveLength(1000);
+            await list(1100, { path: '/etc' });
+            expect(names()).toHaveLength(500);
+        });
+
+        it('says when the agent left entries out, and stops when it no longer does', async () => {
+            const { notes, list } = await listed(3, { truncated: true });
+            expect(notes()).toHaveLength(1);
+            expect(notes()[0].textContent).toContain('Only 3 of its entries are here');
+
+            await list(3);
+            expect(notes()).toHaveLength(0);
+        });
+
+        it('sorts a listing once, not on every render', async () => {
+            const { el } = await listed(3);
+            const rows = el.visible_listing();
+            expect(el.visible_listing()).toBe(rows);
+            el.listing = [...el.listing];
+            expect(el.visible_listing()).not.toBe(rows);
         });
     });
 
@@ -448,15 +528,54 @@ describe('phirepass-sftp-client', () => {
             expect(el.activeDownloads.get(msgId).sink.kind).toBe('memory');
         });
 
-        it('refuses a file too large for memory when the browser cannot stream it', async () => {
+        it('streams a large file through the browser storage where there is no picker', async () => {
             const { el } = await mount();
+            const target = fakeWritable();
             el.pick_save_target = undefined;
+            el.store_in_browser = vi.fn(() => Promise.resolve(target.writable));
+
+            const msgId = await begin(el, 5000 * MiB, 2);
+            expect(el.store_in_browser).toHaveBeenCalledWith('big.iso', 5000 * MiB);
+            chunk(el, msgId, 0, bytes(65536));
+            chunk(el, msgId, 1, bytes(10));
+            await flush();
+
+            expect(target.writes).toEqual([{ position: 0, length: 65536 }, { position: 65536, length: 10 }]);
+            expect(target.writable.close).toHaveBeenCalledTimes(1);
+            expect(el.download_finished).toBe(true);
+        });
+
+        it('uses the browser storage when the picker is refused', async () => {
+            const { el } = await mount();
+            el.pick_save_target = vi.fn(() => Promise.reject(new Error('cross-origin frame')));
+            el.store_in_browser = vi.fn(() => Promise.resolve(fakeWritable().writable));
             const msgId = await begin(el, 600 * MiB, 9600);
 
-            expect(msgId).toBeUndefined();
-            expect(el.channel.send_sftp_download_start).not.toHaveBeenCalled();
+            expect(el.activeDownloads.get(msgId).sink.kind).toBe('disk');
+        });
+
+        it('has no maximum size where memory is all there is', async () => {
+            const { el } = await mount();
+            el.pick_save_target = undefined;
+            el.store_in_browser = vi.fn(() => Promise.reject(new Error('private window')));
+            const msgId = await begin(el, 5000 * MiB, 80000);
+
+            expect(el.activeDownloads.get(msgId).sink.kind).toBe('memory');
+            expect(el.show_error).toBe(false);
+        });
+
+        it('says so when the disk has no room, unless the file fits in memory', async () => {
+            const { el } = await mount();
+            el.pick_save_target = undefined;
+            el.store_in_browser = vi.fn(() => Promise.reject(new NotEnoughRoom(300 * MiB)));
+            const small = await begin(el, 400 * MiB, 6400);
+            expect(el.activeDownloads.get(small).sink.kind).toBe('memory');
+            el.cancel_download();
+
+            const big = await begin(el, 5000 * MiB, 80000);
+            expect(big).toBeUndefined();
             expect(el.show_error).toBe(true);
-            expect(el.error_message).toMatch(/scp/);
+            expect(el.error_message).toMatch(/room for 300/);
         });
 
         it('does nothing when the user closes the save picker', async () => {

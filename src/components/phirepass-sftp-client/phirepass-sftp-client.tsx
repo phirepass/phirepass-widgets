@@ -35,10 +35,11 @@ import {
 } from '../../common/protocol';
 import {
     DOWNLOAD_CHUNK_BYTES,
-    DOWNLOAD_MEMORY_MAX_BYTES,
+    DOWNLOAD_MEMORY_SAFE_BYTES,
     DOWNLOAD_STREAM_MIN_BYTES,
     DownloadWritable,
 } from './download';
+import { NotEnoughRoom, remove_leftovers, store_in_browser } from './browser-storage';
 
 type PendingUploadStart = {
     timeout: number;
@@ -60,8 +61,9 @@ type PendingDownloadStart = {
 
 /**
  * Where a download's bytes go. `memory` assembles a Blob at the end, as every
- * download used to; `disk` writes each chunk to its place in the picked file
- * as it arrives, so memory stays flat whatever the file's size.
+ * download used to; `disk` writes each chunk to its place in the picked file,
+ * or in one in the browser's storage, as it arrives, so memory stays flat
+ * whatever the file's size.
  */
 type DownloadSink =
     | { kind: 'memory'; chunks: Map<number, Uint8Array> }
@@ -95,6 +97,15 @@ type PendingOp = {
 type PromptKind = 'mkdir' | 'rename';
 
 type SortKey = 'name' | 'size' | 'modified';
+
+/**
+ * Rows drawn at first, and added by each "Show more". A row is about thirty
+ * elements, so a folder of 50,000 entries drawn whole hangs the page.
+ */
+const ROWS_STEP = 500;
+
+/** One collator for every comparison: `localeCompare` with options builds its own each time. */
+const by_name = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 // https://sweet-sftp-view.lovable.app/
 
@@ -267,6 +278,17 @@ export class PhirepassSftpClient {
     @State()
     listing: Array<SFTPListItem> = [];
 
+    /** The folder holds more than `listing`: the agent stops at a maximum. */
+    @State()
+    listing_truncated = false;
+
+    /** How many of the rows are drawn; see ROWS_STEP. */
+    @State()
+    rows_shown = ROWS_STEP;
+
+    /** `listing` in order, kept until it or the order changes: a render must not sort it again. */
+    private sorted?: { listing: Array<SFTPListItem>; key: SortKey; asc: boolean; rows: Array<SFTPListItem> };
+
     @State()
     show_content = false;
 
@@ -402,6 +424,7 @@ export class PhirepassSftpClient {
         // this.setup_terminal();
         this.open_comms();
         this.runtimeReady = true;
+        void remove_leftovers();
 
         if (!this.nodeId) {
             console.warn('Prop node_id is not set. Cannot connect to terminal.');
@@ -504,6 +527,9 @@ export class PhirepassSftpClient {
                   return (await handle.createWritable()) as DownloadWritable;
               }
             : undefined;
+
+    /** Where a large file goes without a picker. A member for the same reason. */
+    private store_in_browser = store_in_browser;
 
     /**
      * Tell the agent to stop a transfer (PHSS-REL-006). Without this the
@@ -780,9 +806,11 @@ export class PhirepassSftpClient {
         // the next one hides most of what you just navigated to.
         if (web.path !== this.current_dir) {
             this.filter = '';
+            this.rows_shown = ROWS_STEP;
         }
 
         this.listing = web.dir.items;
+        this.listing_truncated = web.truncated ?? false;
         this.current_dir = web.path;
         this.breadcrumbs = web.path.split('/').map((path, index, arr) => {
             if (path === '' && index === 0) {
@@ -869,10 +897,8 @@ export class PhirepassSftpClient {
             .sort((a, b) => a[0] - b[0])
             .map(([, data]) => data);
 
-        // Normalize to fresh ArrayBuffer-backed views for BlobPart compatibility.
-        const blobParts: BlobPart[] = sortedChunks.map((chunk) => new Uint8Array(chunk));
-
-        const blob = new Blob(blobParts, { type: 'application/octet-stream' });
+        // Not copied first: this may be a file of any size.
+        const blob = new Blob(sortedChunks as BlobPart[], { type: 'application/octet-stream' });
         const objectUrl = URL.createObjectURL(blob);
         const anchor = document.createElement('a');
         anchor.href = objectUrl;
@@ -1001,34 +1027,45 @@ export class PhirepassSftpClient {
      * the file picker still has the click that started the download — browsers
      * refuse `showSaveFilePicker` without one.
      *
-     * Resolves `null` when the download should not start: the user closed the
-     * picker, or the file is too large to hold in memory and this browser
-     * cannot stream it to disk.
+     * There is no maximum size. Resolves `null` when the download should not
+     * start: the user closed the picker, or the disk has no room for the file.
      */
     private async choose_download_sink(item: SFTPListItem): Promise<DownloadSink | null> {
         const size = item.attributes.size;
+        const disk = (writable: DownloadWritable): DownloadSink => ({
+            kind: 'disk',
+            writable,
+            queue: Promise.resolve(),
+            failed: false,
+        });
 
         if (size >= DOWNLOAD_STREAM_MIN_BYTES && this.pick_save_target) {
             try {
-                const writable = await this.pick_save_target(item.name);
-                return { kind: 'disk', writable, queue: Promise.resolve(), failed: false };
+                return disk(await this.pick_save_target(item.name));
             } catch (err) {
                 if (err instanceof Error && err.name === 'AbortError') {
                     return null;
                 }
-                // A picker refused for another reason (a cross-origin frame, a
-                // policy) still leaves the in-memory path for files it can hold.
-                console.warn('Save picker unavailable, downloading in memory:', err);
+                // Refused for another reason: a cross-origin frame, a policy.
+                console.warn('Save picker unavailable:', err);
             }
         }
 
-        if (size > DOWNLOAD_MEMORY_MAX_BYTES) {
-            this.show_error = true;
-            this.error_message =
-                `"${item.name}" is ${this.format_size(size)}. This browser can only download files up to ` +
-                `${this.format_size(DOWNLOAD_MEMORY_MAX_BYTES)} here; use Chrome or Edge, which save large files ` +
-                `straight to disk, or copy it with scp.`;
-            return null;
+        if (size >= DOWNLOAD_STREAM_MIN_BYTES) {
+            try {
+                return disk(await this.store_in_browser(item.name, size));
+            } catch (err) {
+                if (err instanceof NotEnoughRoom && size > DOWNLOAD_MEMORY_SAFE_BYTES) {
+                    this.show_error = true;
+                    this.error_message =
+                        `"${item.name}" is ${this.format_size(size)}, and this browser has room for ` +
+                        `${this.format_size(err.available)}. Allow this site more storage if the browser asks, ` +
+                        `free some disk space, or use Chrome or Edge, which save straight to the file you pick.`;
+                    return null;
+                }
+                // A private window or an older Safari: memory is all there is.
+                console.warn('Browser storage unavailable, downloading in memory:', err);
+            }
         }
 
         return { kind: 'memory', chunks: new Map<number, Uint8Array>() };
@@ -1556,6 +1593,8 @@ export class PhirepassSftpClient {
         this.breadcrumbs = [];
         this.current_dir = '.';
         this.listing = [];
+        this.listing_truncated = false;
+        this.rows_shown = ROWS_STEP;
         this.show_navigation = false;
         this.show_login_screen_username = false;
         this.show_login_screen_password = false;
@@ -1964,6 +2003,8 @@ export class PhirepassSftpClient {
     }
 
     private toggle_sort(key: SortKey) {
+        this.rows_shown = ROWS_STEP;
+
         if (this.sort_key === key) {
             this.sort_asc = !this.sort_asc;
             return;
@@ -1979,29 +2020,33 @@ export class PhirepassSftpClient {
      */
     private visible_listing(): Array<SFTPListItem> {
         const needle = this.filter.trim().toLowerCase();
-        const rows = needle
-            ? this.listing.filter((item) => item.name.toLowerCase().includes(needle))
-            : [...this.listing];
+        const rows = this.sorted_listing();
+        return needle ? rows.filter((item) => item.name.toLowerCase().includes(needle)) : rows;
+    }
 
-        const direction = this.sort_asc ? 1 : -1;
+    private sorted_listing(): Array<SFTPListItem> {
+        const { listing, sort_key: key, sort_asc: asc } = this;
+        if (this.sorted?.listing === listing && this.sorted.key === key && this.sorted.asc === asc) {
+            return this.sorted.rows;
+        }
 
-        return rows.sort((a, b) => {
+        const direction = asc ? 1 : -1;
+        const rows = [...listing].sort((a, b) => {
             if (a.kind !== b.kind) {
                 return a.kind === 'Folder' ? -1 : 1;
             }
 
-            switch (this.sort_key) {
+            switch (key) {
                 case 'size':
                     return direction * ((a.attributes.size ?? 0) - (b.attributes.size ?? 0));
                 case 'modified':
                     return direction * ((a.attributes.modified ?? 0) - (b.attributes.modified ?? 0));
                 default:
-                    return direction * a.name.localeCompare(b.name, undefined, {
-                        numeric: true,
-                        sensitivity: 'base',
-                    });
+                    return direction * by_name.compare(a.name, b.name);
             }
         });
+        this.sorted = { listing, key, asc, rows };
+        return rows;
     }
 
     private sort_indicator(key: SortKey): string {
@@ -2248,6 +2293,9 @@ export class PhirepassSftpClient {
     }
 
     render() {
+        const rows = this.visible_listing();
+        const more = rows.length - this.rows_shown;
+
         return (
             <Host class={{
                 'default': !this.max,
@@ -2290,7 +2338,10 @@ export class PhirepassSftpClient {
                                     placeholder="Filter"
                                     aria-label="Filter this directory"
                                     value={this.filter}
-                                    onInput={(event) => this.filter = (event.target as HTMLInputElement).value}
+                                    onInput={(event) => {
+                                        this.filter = (event.target as HTMLInputElement).value;
+                                        this.rows_shown = ROWS_STEP;
+                                    }}
                                 />
                                 <button type="button" class="action" onClick={() => this.go_to_parent_directory()} title="Go to parent directory" aria-label="Go to parent directory">
                                     <img src={go_up} alt="Go up" />
@@ -2341,7 +2392,7 @@ export class PhirepassSftpClient {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {this.visible_listing().map((item, index) => (
+                                    {rows.slice(0, this.rows_shown).map((item, index) => (
                                         <tr key={index} class={{
                                             'selected': this.is_selected(item),
                                         }} onClick={() => this.list_directory(item)}>
@@ -2427,9 +2478,24 @@ export class PhirepassSftpClient {
                                             </td>
                                         </tr>
                                     ))}
-                                    {this.visible_listing().length === 0 &&
-                                        <tr class="empty">
+                                    {rows.length === 0 &&
+                                        <tr class="note">
                                             <td colSpan={6}>{this.filter ? `Nothing here matches "${this.filter}".` : 'This directory is empty.'}</td>
+                                        </tr>
+                                    }
+                                    {more > 0 &&
+                                        <tr class="note">
+                                            <td colSpan={6}>
+                                                {`Showing ${this.rows_shown.toLocaleString()} of ${rows.length.toLocaleString()}. `}
+                                                <button type="button" class="show-more" onClick={() => this.rows_shown += ROWS_STEP}>
+                                                    {`Show ${Math.min(more, ROWS_STEP).toLocaleString()} more`}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                    {this.listing_truncated &&
+                                        <tr class="note truncated">
+                                            <td colSpan={6}>{`This directory is too big to list in full. Only ${this.listing.length.toLocaleString()} of its entries are here, and the filter and sorting cover only those.`}</td>
                                         </tr>
                                     }
                                 </tbody>

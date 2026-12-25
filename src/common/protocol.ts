@@ -71,6 +71,8 @@ export type ProtocolMessageWebSFTPListItems = {
     sid: number;
     dir: SFTPListItem;
     msg_id?: number;
+    /** The folder holds more than the agent sends; the rest is missing from `dir`. */
+    truncated?: boolean;
     type: 'SFTPListItems';
 };
 
