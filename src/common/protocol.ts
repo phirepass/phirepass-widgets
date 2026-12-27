@@ -150,6 +150,18 @@ export type ProtocolMessageWebNodeWoke = {
     type: 'NodeWoke';
 };
 
+/**
+ * How far away this browser and the node are from PhirePass, both measured by
+ * the server. Sent when a session opens and every few seconds until it closes.
+ */
+export type ProtocolMessageWebSessionLatency = {
+    node_id: string;
+    sid: number;
+    browser_ms?: number | null;
+    node_ms?: number | null;
+    type: 'SessionLatency';
+};
+
 export type ProtocolMessage = {
     version: number;
     encoding: 'MessagePack' | 'JSON';
@@ -159,6 +171,7 @@ export type ProtocolMessage = {
             | ProtocolMessageWebAuthSuccess
             | ProtocolMessageWebNodeWaking
             | ProtocolMessageWebNodeWoke
+            | ProtocolMessageWebSessionLatency
             | ProtocolMessageWebTunnelOpened
             | ProtocolMessageWebTunnelData
             | ProtocolMessageWebTunnelClosed
@@ -187,6 +200,7 @@ export enum ProtocolMessageType {
     SFTPOpResult = 'SFTPOpResult',
     NodeWaking = 'NodeWaking',
     NodeWoke = 'NodeWoke',
+    SessionLatency = 'SessionLatency',
 }
 
 /** What a widget shows while a sleeping phone is woken. */
@@ -196,6 +210,26 @@ export function waking_message(web: ProtocolMessageWebNodeWaking): string {
 
 /** What a widget shows while it connects again to a phone that woke elsewhere. */
 export const WOKE_MESSAGE = 'The phone is awake. Connecting again…';
+
+/** What `latencyChanged` carries: round trips in whole milliseconds. */
+export type SessionLatency = {
+    /** Browser to node and back, or `null` unless both halves are known. */
+    totalMs: number | null;
+    /** The browser's half. */
+    browserMs: number | null;
+    /** The node's half. `null` for an agent too old to be measured. */
+    nodeMs: number | null;
+};
+
+export function session_latency(web: ProtocolMessageWebSessionLatency): SessionLatency {
+    const browserMs = web.browser_ms ?? null;
+    const nodeMs = web.node_ms ?? null;
+    return {
+        totalMs: browserMs === null || nodeMs === null ? null : browserMs + nodeMs,
+        browserMs,
+        nodeMs,
+    };
+}
 
 export enum InputMode {
     Username,

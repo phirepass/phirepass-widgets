@@ -10,6 +10,8 @@ import {
     ProtocolMessageWebError,
     ProtocolMessageWebRDPAuthorized,
     ProtocolMessageWebTunnelClosed,
+    SessionLatency,
+    session_latency,
     waking_message,
     WOKE_MESSAGE,
 } from '../../common/protocol';
@@ -194,6 +196,15 @@ export class PhirepassRdp {
         bubbles: true,
     })
     connectionStateChanged!: EventEmitter<[ConnectionState, unknown?]>;
+
+    /** The open session's round trip, when it opens and every few seconds after. */
+    @Event({
+        eventName: 'latencyChanged',
+        composed: true,
+        cancelable: false,
+        bubbles: false,
+    })
+    latencyChanged!: EventEmitter<SessionLatency>;
 
     private create_web_socket_endpoint(): string {
         const protocol = this.allowInsecure ? 'ws' : 'wss';
@@ -381,6 +392,9 @@ export class PhirepassRdp {
                 case ProtocolMessageType.NodeWoke:
                     this.statusMessage = WOKE_MESSAGE;
                     this.connect_again();
+                    break;
+                case ProtocolMessageType.SessionLatency:
+                    this.latencyChanged.emit(session_latency(web));
                     break;
                 case ProtocolMessageType.NodeWaking:
                     this.statusMessage = waking_message(web);

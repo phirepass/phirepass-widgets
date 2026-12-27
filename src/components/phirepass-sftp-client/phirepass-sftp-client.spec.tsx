@@ -268,6 +268,22 @@ describe('phirepass-sftp-client', () => {
         });
     });
 
+    // Web frame 122, on the handler the widget gave its channel.
+    it('passes the session latency on as latencyChanged', async () => {
+        const { root } = await render(h('phirepass-sftp-client', { nodeId: 'node-1', serviceId: 'svc-1', token: 't' }));
+        const seen: unknown[] = [];
+        root.addEventListener('latencyChanged', (e: Event) => seen.push((e as CustomEvent).detail));
+
+        const [on_message] = (root as any).channel.on_protocol_message.mock.calls.at(-1);
+        on_message({
+            version: 1,
+            encoding: 'MessagePack',
+            data: { web: { type: 'SessionLatency', node_id: 'node-1', sid: 7, browser_ms: 24, node_ms: 14 } },
+        });
+
+        expect(seen).toEqual([{ totalMs: 38, browserMs: 24, nodeMs: 14 }]);
+    });
+
     describe('a refused session', () => {
         it('reports an error before the session opened, and says it is not connected', async () => {
             const { el } = await mount();

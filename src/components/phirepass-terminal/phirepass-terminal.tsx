@@ -9,7 +9,7 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { ImageAddon, IImageAddonOptions } from '@xterm/addon-image';
 import init, { Channel as PhirepassChannel } from 'phirepass-channel';
 import type { ChannelFactory, ChannelLike } from '../../common/channel';
-import { ConnectionState, InputMode, ProtocolMessage, ProtocolMessageError, ProtocolMessageType, ProtocolMessageWebAuthSuccess, ProtocolMessageWebError, ProtocolMessageWebTunnelClosed, ProtocolMessageWebTunnelData, ProtocolMessageWebTunnelOpened, waking_message, WOKE_MESSAGE } from '../../common/protocol';
+import { ConnectionState, InputMode, ProtocolMessage, ProtocolMessageError, ProtocolMessageType, ProtocolMessageWebAuthSuccess, ProtocolMessageWebError, ProtocolMessageWebTunnelClosed, ProtocolMessageWebTunnelData, ProtocolMessageWebTunnelOpened, SessionLatency, session_latency, waking_message, WOKE_MESSAGE } from '../../common/protocol';
 
 /**
  * The control character a key produces when Ctrl is held.
@@ -257,6 +257,15 @@ export class PhirepassTerminal {
         bubbles: true,
     })
     connectionStateChanged!: EventEmitter<[ConnectionState, unknown?]>;
+
+    /** The open session's round trip, when it opens and every few seconds after. */
+    @Event({
+        eventName: 'latencyChanged',
+        composed: true,
+        cancelable: false,
+        bubbles: false,
+    })
+    latencyChanged!: EventEmitter<SessionLatency>;
 
     private create_web_socket_endpoint(): string {
         const protocol = this.allowInsecure ? 'ws' : 'wss';
@@ -508,6 +517,9 @@ export class PhirepassTerminal {
                 case ProtocolMessageType.NodeWoke:
                     this.terminal.writeln(WOKE_MESSAGE);
                     this.connect_again();
+                    break;
+                case ProtocolMessageType.SessionLatency:
+                    this.latencyChanged.emit(session_latency(web));
                     break;
                 case ProtocolMessageType.NodeWaking:
                     this.terminal.writeln(waking_message(web));
