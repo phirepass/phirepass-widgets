@@ -667,6 +667,22 @@ describe('phirepass-rdp', () => {
         });
     });
 
+    // Web frame 122.
+    it('passes the session latency on as latencyChanged', async () => {
+        const rendered = await render(h('phirepass-rdp', { ...baseProps }));
+        await waitFor(() => mocks.channels.length === 1, 'the channel');
+        const seen: unknown[] = [];
+        rendered.root.addEventListener('latencyChanged', (e: Event) => seen.push((e as CustomEvent).detail));
+
+        channel().handlers.protocol({
+            version: 1,
+            encoding: 'MessagePack',
+            data: { web: { type: 'SessionLatency', node_id: NODE_ID, sid: 42, browser_ms: 24, node_ms: 14 } },
+        });
+
+        expect(seen).toEqual([{ totalMs: 38, browserMs: 24, nodeMs: 14 }]);
+    });
+
     // Web frame 121: the phone woke on another server. The widget connects
     // again, and the old channel's late close does not tear the new one down.
     it('connects again when the phone woke on another server', async () => {

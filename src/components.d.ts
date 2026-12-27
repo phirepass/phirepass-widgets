@@ -5,9 +5,9 @@
  * It contains typing information for all components that exist in this project.
  */
 import { HTMLStencilElement, JSXBase } from "@stencil/core/internal";
-import { ConnectionState } from "./common/protocol";
+import { ConnectionState, SessionLatency } from "./common/protocol";
 import { ChannelFactory } from "./common/channel";
-export { ConnectionState } from "./common/protocol";
+export { ConnectionState, SessionLatency } from "./common/protocol";
 export { ChannelFactory } from "./common/channel";
 export namespace Components {
     /**
@@ -181,6 +181,7 @@ export interface PhirepassTerminalCustomEvent<T> extends CustomEvent<T> {
 declare global {
     interface HTMLPhirepassRdpElementEventMap {
         "connectionStateChanged": [ConnectionState, unknown?];
+        "latencyChanged": SessionLatency;
     }
     /**
      * Remote desktop over RDP.
@@ -208,6 +209,7 @@ declare global {
     interface HTMLPhirepassSftpClientElementEventMap {
         "maximize": any;
         "connectionStateChanged": [ConnectionState, unknown?];
+        "latencyChanged": SessionLatency;
     }
     interface HTMLPhirepassSftpClientElement extends Components.PhirepassSftpClient, HTMLStencilElement {
         addEventListener<K extends keyof HTMLPhirepassSftpClientElementEventMap>(type: K, listener: (this: HTMLPhirepassSftpClientElement, ev: PhirepassSftpClientCustomEvent<HTMLPhirepassSftpClientElementEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void;
@@ -225,6 +227,7 @@ declare global {
     };
     interface HTMLPhirepassTerminalElementEventMap {
         "connectionStateChanged": [ConnectionState, unknown?];
+        "latencyChanged": SessionLatency;
     }
     interface HTMLPhirepassTerminalElement extends Components.PhirepassTerminal, HTMLStencilElement {
         addEventListener<K extends keyof HTMLPhirepassTerminalElementEventMap>(type: K, listener: (this: HTMLPhirepassTerminalElement, ev: PhirepassTerminalCustomEvent<HTMLPhirepassTerminalElementEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void;
@@ -288,6 +291,10 @@ declare namespace LocalJSX {
         "heartbeatInterval"?: number;
         "nodeId": string;
         "onConnectionStateChanged"?: (event: PhirepassRdpCustomEvent<[ConnectionState, unknown?]>) => void;
+        /**
+          * The open session's round trip, when it opens and every few seconds after.
+         */
+        "onLatencyChanged"?: (event: PhirepassRdpCustomEvent<SessionLatency>) => void;
         "password"?: string;
         /**
           * `fit` scales the desktop to the widget, `real` keeps 1:1 pixels.
@@ -337,6 +344,10 @@ declare namespace LocalJSX {
         "name"?: string;
         "nodeId": string;
         "onConnectionStateChanged"?: (event: PhirepassSftpClientCustomEvent<[ConnectionState, unknown?]>) => void;
+        /**
+          * The open session's round trip, when it opens and every few seconds after.
+         */
+        "onLatencyChanged"?: (event: PhirepassSftpClientCustomEvent<SessionLatency>) => void;
         "onMaximize"?: (event: PhirepassSftpClientCustomEvent<any>) => void;
         /**
           * @default "phirepass.com"
@@ -370,6 +381,10 @@ declare namespace LocalJSX {
         "keyBar"?: 'auto' | 'on' | 'off';
         "nodeId": string;
         "onConnectionStateChanged"?: (event: PhirepassTerminalCustomEvent<[ConnectionState, unknown?]>) => void;
+        /**
+          * The open session's round trip, when it opens and every few seconds after.
+         */
+        "onLatencyChanged"?: (event: PhirepassTerminalCustomEvent<SessionLatency>) => void;
         /**
           * @default "phirepass.com"
          */

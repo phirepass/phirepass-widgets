@@ -24,9 +24,10 @@
 
 ## Events
 
-| Event                    | Description | Type                                       |
-| ------------------------ | ----------- | ------------------------------------------ |
-| `connectionStateChanged` |             | `CustomEvent<[ConnectionState, unknown?]>` |
+| Event                    | Description                                                               | Type                                                                   |
+| ------------------------ | ------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `connectionStateChanged` |                                                                           | `CustomEvent<[ConnectionState, unknown?]>`                             |
+| `latencyChanged`         | The open session's round trip, when it opens and every few seconds after. | `CustomEvent<{ totalMs: number; browserMs: number; nodeMs: number; }>` |
 
 
 ----------------------------------------------
