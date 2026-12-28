@@ -5,9 +5,12 @@ on:
         branches:
             - master
 
+# One release at a time, and never stopped halfway: that could leave a version
+# out that master does not know about. A later merge waits, then releases
+# master's newest commit.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: true
+    group: ${{ github.workflow }}
+    cancel-in-progress: false
 
 env:
     CI: true
@@ -26,7 +29,11 @@ jobs:
         # runs-on: self-hosted
         runs-on: ubuntu-latest
         steps:
+            # All of master's history: push-release.sh may have to merge.
             - uses: actions/checkout@v7
+              with:
+                  ref: master
+                  fetch-depth: 0
 
             - name: Git setup
               run: |
@@ -72,14 +79,5 @@ jobs:
               env:
                   NODE_AUTH_TOKEN: ${{ secrets.PAT_GITHUB_PUBLISH_ALL }}
 
-            - name: Extract git branch
-              run: |
-                  # Short name for current branch. For PRs, use target branch (base ref)
-                  GIT_BRANCH=${GITHUB_BASE_REF:-${GITHUB_REF#refs/heads/}}
-                  echo "GIT_BRANCH=$GIT_BRANCH" >> $GITHUB_ENV
-
-            - name: Git push
-              run: |
-                  echo "Current branch $GIT_BRANCH"
-                  git push origin $GIT_BRANCH
-                  git push origin $GIT_BRANCH --tags
+            - name: Push the version and its tag
+              run: .github/scripts/push-release.sh "v$(node -p "require('./package.json').version")"
