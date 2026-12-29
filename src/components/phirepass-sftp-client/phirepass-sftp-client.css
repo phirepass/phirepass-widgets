@@ -155,10 +155,26 @@
                 top: 0;
                 z-index: 3;
 
+                /* The path gives way, never the buttons: it takes the room they
+                   leave and scrolls inside it. Laid out from the right, so a
+                   path that does not fit shows its end, the open folder. */
                 .breadcrumbs {
                     display: flex;
-                    align-items: center;
+                    flex-direction: row-reverse;
+                    flex: 1 1 0;
+                    min-width: 0;
                     margin-right: 10px;
+                    overflow-x: auto;
+                    overflow-y: hidden;
+                    scrollbar-width: none;
+
+                    .path {
+                        display: flex;
+                        align-items: center;
+                        flex: none;
+                        /* On the left while it fits; no margin once it does not. */
+                        margin-right: auto;
+                    }
 
                     .breadcrumb-container {
                         white-space: nowrap;
@@ -197,6 +213,7 @@
                 .actions {
                     display: flex;
                     align-items: center;
+                    flex: none;
                     gap: 8px;
                 }
 
@@ -1279,5 +1296,42 @@
     :host .modal .prompt-dialog .perm-grid td,
     :host .modal .prompt-dialog .perm-grid th {
         padding: 7px 0;
+    }
+}
+
+/* One row needs about 440px at that size before the path gets any. Under this
+   it is two: the path and Disconnect, then the filter and the icons. After the
+   block above, whose sizes it adjusts. */
+@container (max-width: 530px) {
+    :host .listing main .navigation {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+        gap: 2px 8px;
+    }
+
+    :host .listing main .navigation .breadcrumbs {
+        grid-area: 1 / 1 / auto / 3;
+        margin-right: 0;
+    }
+
+    /* Its children take their own places in the grid. */
+    :host .listing main .navigation .actions {
+        display: contents;
+    }
+
+    :host .listing main .navigation .filter {
+        grid-area: 2 / 1;
+        box-sizing: border-box;
+        width: 100%;
+        min-width: 0;
+    }
+
+    :host .listing main .navigation .action {
+        grid-row: 2;
+    }
+
+    :host .listing main .navigation .action.disconnect {
+        grid-area: 1 / 3 / auto / -1;
+        justify-self: end;
     }
 }
