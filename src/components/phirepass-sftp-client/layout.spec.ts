@@ -43,3 +43,27 @@ describe('phirepass-sftp-client toolbar icons', () => {
         );
     });
 });
+
+/**
+ * The toolbar used to be one row that could not shrink. In a 420px panel
+ * Disconnect was past the right edge, and a long path pushed every button out,
+ * in wide panels too.
+ */
+describe('phirepass-sftp-client toolbar room', () => {
+    it('takes the room from the path, never from the buttons', () => {
+        const nav = css.slice(css.indexOf('.navigation {'), css.indexOf('.filter {'));
+        expect(nav).toMatch(/\.breadcrumbs \{[^}]*flex:\s*1 1 0;\s*min-width:\s*0;[^}]*overflow-x:\s*auto;/);
+        expect(nav).toMatch(/\.actions \{[^}]*flex:\s*none;/);
+    });
+
+    it('has two rows in a narrow panel, after the compact sizes it adjusts', () => {
+        const twoRows = css.lastIndexOf('@container (max-width: 530px)');
+        expect(twoRows).toBeGreaterThan(css.lastIndexOf('@container (max-width: 635px)'));
+
+        const rules = css.slice(twoRows);
+        expect(rules).toMatch(/\.navigation \{\s*display:\s*grid;/);
+        expect(rules).toMatch(/\.filter \{\s*grid-area:\s*2 \/ 1;/);
+        expect(rules).toMatch(/\.action \{\s*grid-row:\s*2;/);
+        expect(rules).toMatch(/\.action\.disconnect \{\s*grid-area:\s*1 \/ 3 \/ auto \/ -1;/);
+    });
+});

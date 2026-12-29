@@ -99,6 +99,36 @@ describe('phirepass-sftp-client', () => {
         });
     });
 
+    describe('path', () => {
+        it('starts over at its end in another folder, and opens the folder clicked', async () => {
+            const { el, waitForChanges } = await mount();
+            const open = async (path: string) => {
+                el.handle_sftp_list_items({
+                    type: 'SFTPListItems',
+                    path,
+                    sid: 1,
+                    dir: { ...entry('x', 'Folder', {}, path), items: [] },
+                });
+                await waitForChanges();
+                return el.shadowRoot!.querySelector('.breadcrumbs') as HTMLElement;
+            };
+
+            const first = await open('/srv/app');
+            const labels = Array.from(first.querySelectorAll('.path .breadcrumb'), (crumb) => crumb.textContent);
+            expect(labels).toEqual(['/', 'srv', 'app']);
+
+            // The same folder keeps the element, and where it was scrolled to.
+            expect(await open('/srv/app')).toBe(first);
+            const second = await open('/srv/app/logs');
+            expect(second).not.toBe(first);
+            expect(el.shadowRoot!.querySelectorAll('.breadcrumbs')).toHaveLength(1);
+
+            el.session_id = 1;
+            second.querySelectorAll<HTMLElement>('.breadcrumb')[1].click();
+            expect(el.channel.send_sftp_list_data).toHaveBeenLastCalledWith('node-1', 1, '/srv');
+        });
+    });
+
     describe('file sizes', () => {
         it('counts in decimal units, as the labels say', async () => {
             const { el } = await mount();

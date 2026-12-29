@@ -2339,13 +2339,16 @@ export class PhirepassSftpClient {
                     }
                     <main>
                         {this.show_navigation && <nav class="navigation">
-                            <div class="breadcrumbs">
-                                {this.breadcrumbs.map((crumb, index, breadcrumbs) => (
-                                    <span key={index} class="breadcrumb-container">
-                                        <span key={index} onClick={() => this.list_breadcrumb(crumb.path)} class="breadcrumb">{crumb.label}</span>
-                                        {index < breadcrumbs.length - 1 && <img class="arrow" src={chevron} />}
-                                    </span>
-                                ))}
+                            {/* Keyed on the folder: a new one starts scrolled to its end. */}
+                            <div class="breadcrumbs" key={this.current_dir}>
+                                <div class="path">
+                                    {this.breadcrumbs.map((crumb, index, breadcrumbs) => (
+                                        <span key={index} class="breadcrumb-container">
+                                            <span key={index} onClick={() => this.list_breadcrumb(crumb.path)} class="breadcrumb">{crumb.label}</span>
+                                            {index < breadcrumbs.length - 1 && <img class="arrow" src={chevron} />}
+                                        </span>
+                                    ))}
+                                </div>
                             </div>
                             <section class="actions" aria-label="SFTP actions">
                                 <input
