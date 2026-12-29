@@ -142,10 +142,16 @@ export class PhirepassTerminal {
             background: "#0b1021",
             foreground: "#e2e8f0",
             cursor: "#67e8f9",
+            // Setting `overviewRuler.width` below also turns the ruler on, and
+            // it draws a line down its left edge, in the text colour by default.
+            overviewRulerBorder: "#00000000",
         },
 
         // Scrolling
         scrollback: 10000,
+        // The scrollbar's width, in px. The fit keeps this much clear of text
+        // on the right; xterm's own default is 14, two columns' worth.
+        overviewRuler: { width: 6 },
         fastScrollModifier: 'shift',
         fastScrollSensitivity: 5,
 

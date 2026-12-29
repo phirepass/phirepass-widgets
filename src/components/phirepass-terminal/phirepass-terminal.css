@@ -21,12 +21,25 @@
     min-height: 0;
     overflow: hidden;
 
+    /* The fit only uses whole rows, so up to one row of height is always left
+       over. Centred, it is a thin margin above and below; left at the bottom,
+       it is a band under any program that paints its own background (btop).
+       `safe`, so a session taller than a panel that has just shrunk loses its
+       last rows until the refit, and not its first. */
+    display: flex;
+    flex-direction: column;
+    justify-content: safe center;
+
     /* xterm's theme background (`theme.background` in phirepass-terminal.tsx;
-       keep the two in step). The fit only uses whole rows, so up to one row of
-       height is always left over below the last one. xterm does not paint that
-       strip, so without this the embedder's background shows through as a band
-       under the session, and the terminal looks shorter than its panel. */
+       keep the two in step). xterm does not paint the leftover height, so
+       without this the embedder's background shows through there. */
     background: #0b1021;
+}
+
+/* Its own height, which is the rows it has: the fit compares that with the
+   container's, so it must neither stretch nor shrink to match. */
+:host #ccc > .xterm {
+    flex: none;
 }
 
 /*
