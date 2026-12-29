@@ -238,6 +238,13 @@ describe('phirepass-terminal', () => {
             expect(theme.foreground).toBe('#e2e8f0');
             expect(theme.cursor).toBe('#67e8f9');
         });
+
+        it('keeps the scrollbar narrow, without the line its ruler would draw', async () => {
+            const { root } = await render(h('phirepass-terminal', {}));
+            const options = (root as any).terminalOptions;
+            expect(options.overviewRuler).toEqual({ width: 6 });
+            expect(options.theme.overviewRulerBorder).toBe('#00000000');
+        });
     });
 
     describe('lifecycle', () => {
