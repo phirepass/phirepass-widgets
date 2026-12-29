@@ -2212,12 +2212,16 @@ export class PhirepassSftpClient {
         this.channel.send_sftp_list_data(this.nodeId, this.session_id!, path);
     }
 
+    /**
+     * Decimal units, 1 MB = 1,000,000 bytes: what KB, MB and GB mean, and what
+     * the file managers on macOS and most Linux desktops show for the same file.
+     */
     private format_size(size: number | undefined): string {
         if (size === undefined || Number.isNaN(size)) {
             return '-';
         }
 
-        if (size < 1024) {
+        if (size < 1000) {
             return `${size} B`;
         }
 
@@ -2225,8 +2229,9 @@ export class PhirepassSftpClient {
         let value = size;
         let unitIndex = -1;
 
-        while (value >= 1024 && unitIndex < units.length - 1) {
-            value /= 1024;
+        // 999.95 and up would round to "1000.0" of this unit; it is 1.00 of the next.
+        while ((unitIndex < 0 || value >= 999.95) && unitIndex < units.length - 1) {
+            value /= 1000;
             unitIndex += 1;
         }
 

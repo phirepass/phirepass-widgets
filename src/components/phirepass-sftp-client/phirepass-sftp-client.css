@@ -235,7 +235,10 @@
                         background-color: hsl(var(--border) / 0.6);
                     }
 
-                    img {
+                    /* Both: an inline svg left out of this keeps its line box,
+                       which makes its button taller and its icon sit high. */
+                    img,
+                    svg {
                         height: 14px;
                         width: 14px;
                         display: block;
@@ -1220,7 +1223,8 @@
         border-radius: 8px;
     }
 
-    :host .listing main .navigation .action img {
+    :host .listing main .navigation .action img,
+    :host .listing main .navigation .action svg {
         height: 17px;
         width: 17px;
     }
