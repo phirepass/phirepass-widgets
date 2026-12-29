@@ -99,6 +99,36 @@ describe('phirepass-sftp-client', () => {
         });
     });
 
+    describe('file sizes', () => {
+        it('counts in decimal units, as the labels say', async () => {
+            const { el } = await mount();
+            expect(el.format_size(undefined)).toBe('-');
+            expect(el.format_size(0)).toBe('0 B');
+            expect(el.format_size(999)).toBe('999 B');
+            expect(el.format_size(1000)).toBe('1.00 KB');
+            expect(el.format_size(1024)).toBe('1.02 KB');
+            // Shown as "600.5 MB" when this divided by 1024.
+            expect(el.format_size(629_669_888)).toBe('629.7 MB');
+            expect(el.format_size(5_000_000_000)).toBe('5.00 GB');
+        });
+
+        it('moves to the next unit instead of showing 1000 of one', async () => {
+            const { el } = await mount();
+            expect(el.format_size(999_900)).toBe('999.9 KB');
+            expect(el.format_size(999_999)).toBe('1.00 MB');
+            expect(el.format_size(999_999_999)).toBe('1.00 GB');
+        });
+
+        it('shows them in the listing', async () => {
+            const { el, waitForChanges } = await mount();
+            el.listing = [entry('game.chd', 'File', { size: 629_669_888 })];
+            el.show_content = true;
+            await waitForChanges();
+            const cells = el.shadowRoot!.querySelectorAll('tbody tr td');
+            expect(cells[1].textContent).toBe('629.7 MB');
+        });
+    });
+
     describe('name validation', () => {
         it('rejects names the remote or the path grammar would', async () => {
             const { el } = await mount();
@@ -591,7 +621,7 @@ describe('phirepass-sftp-client', () => {
             const big = await begin(el, 5000 * MiB, 80000);
             expect(big).toBeUndefined();
             expect(el.show_error).toBe(true);
-            expect(el.error_message).toMatch(/room for 300/);
+            expect(el.error_message).toMatch(/room for 314\.6 MB/);
         });
 
         it('does nothing when the user closes the save picker', async () => {

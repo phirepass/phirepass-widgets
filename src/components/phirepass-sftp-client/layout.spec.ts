@@ -27,3 +27,19 @@ describe('phirepass-sftp-client host box', () => {
         expect(host).toMatch(/box-sizing:\s*border-box/);
     });
 });
+
+/**
+ * Three toolbar icons are an <img> and "New folder" is an inline <svg>. A size
+ * given to only one of the two left that icon 14px beside 17px ones in the touch
+ * layout, and about 2px too high everywhere.
+ */
+describe('phirepass-sftp-client toolbar icons', () => {
+    it('sizes img and svg icons together, in both layouts', () => {
+        const wide = css.slice(css.indexOf('.navigation {'), css.indexOf('.action.disconnect {'));
+        expect(wide).toMatch(/img,\s*svg\s*\{\s*height:\s*14px;\s*width:\s*14px;\s*display:\s*block;/);
+
+        expect(css).toMatch(
+            /\.navigation \.action img,\s*:host \.listing main \.navigation \.action svg\s*\{\s*height:\s*17px;\s*width:\s*17px;/,
+        );
+    });
+});
