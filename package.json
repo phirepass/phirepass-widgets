@@ -1,6 +1,6 @@
 {
     "name": "phirepass-widgets",
-    "version": "0.0.163",
+    "version": "0.0.164",
     "description": "PhirePass widgets for the web application",
     "main": "dist/index.cjs.js",
     "module": "dist/index.js",
