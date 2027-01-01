@@ -14,7 +14,7 @@
         "@xterm/addon-web-links": "^0.12.0",
         "@xterm/addon-webgl": "^0.19.0",
         "@xterm/xterm": "^6.0.0",
-        "phirepass-channel": "0.1.454",
+        "phirepass-channel": "0.1.455",
       },
       "devDependencies": {
         "@stencil/core": "^4.45.6",
@@ -179,7 +179,7 @@
 
     "pathe": ["pathe@2.0.3", "", {}, "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w=="],
 
-    "phirepass-channel": ["phirepass-channel@0.1.454", "", {}, "sha512-F40qLMwUtzEVj9BJ89O6bKq6ybwzT3PG4JSTCnMqZTmdokfhjER34csPLUPuWSeJzeHfF1chV7prNrvMUFv9ew=="],
+    "phirepass-channel": ["phirepass-channel@0.1.455", "", {}, "sha512-UqC7t6g8YZ+Ym/rsoUITQb0qkIA/I/MyhyUemPMjOlAYYfPdxTt+7HwbwjpvhEEuKGXYXaFcxh2pVkavgxqmsQ=="],
 
     "picocolors": ["picocolors@1.1.1", "", {}, ""],
 
